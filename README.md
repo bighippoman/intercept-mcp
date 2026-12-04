@@ -73,18 +73,18 @@ npx -y intercept-mcp doctor
 npx -y intercept-mcp doctor --offline --json
 ```
 
-The doctor checks Node.js, configuration, an actual local MCP handshake and the five tool registrations. Online mode also probes public direct retrieval, hosted extraction, agentsweb dependency health and your configured search provider (or the DuckDuckGo fallback). It never prints credential values, submits private pages, or calls paid browser rendering. Network warnings describe the current sample; they do not mean every retrieval path is unavailable. Offline mode makes no network requests. Configuration or local MCP errors exit with code 1; provider warnings exit with code 0.
+The doctor checks Node.js, configuration, an actual local MCP handshake and the six tool registrations. Online mode also probes public direct retrieval, hosted extraction, agentsweb dependency health and your configured search provider (or the DuckDuckGo fallback). It never prints credential values, submits private pages, or calls paid browser rendering. Network warnings describe the current sample; they do not mean every retrieval path is unavailable. Offline mode makes no network requests. Configuration or local MCP errors exit with code 1; provider warnings exit with code 0.
 
 Use [guided setup](https://agentsweb.org/integrations) for client-specific instructions. The website's connection check verifies the public API; `doctor` verifies the local package. Confirm the registered tools inside your MCP client to check its own configuration.
 
-### New in 6.1
+### New in 6.2
 
-- Native Markdown returns the first qualifying response and cancels the slower probe.
-- Search tries the next configured provider after an empty or degraded response, recording each attempt.
-- Fetch, batch and research results expose the same source evidence, including conditional validation timestamps.
-- Query passages are compact, retain exact source offsets, and respect the requested character budget.
-- GitHub issues with omitted or unavailable comments are explicitly partial.
-- [Watched collections](https://agentsweb.org/watch) track public pages, show added and removed text, and produce cited briefings without an account.
+- A persistent [research workspace](https://agentsweb.org/workspace) connects questions, editable plans, comparison matrices, exact evidence and reviewed updates across the browser and MCP.
+- `research_workspace` retrieves saved project requirements, private notes and source preferences. Research runs have source, time and model-token caps, and can pause or resume.
+- Immutable evidence preserves the exact quote, source offsets, hash and retrieval time. Model conclusions are labeled inference; later source changes propose updates for explicit acceptance or dismissal.
+- Query passages preserve heading paths, fenced code and Markdown tables when they fit the requested budget, and identify clipped structures.
+- Optional provider-attempt caps bound fallback work. Session observations adapt ordering within live tiers while preserving authentication and archive boundaries.
+- A reproducible, explicitly synthetic evidence evaluation complements deterministic tests and the public live benchmark.
 
 ## How it works
 
@@ -124,6 +124,7 @@ agentsweb.org also exposes standalone endpoints for direct use:
 - **`/research?q=`** — search + fetch + cache in one call
 - **`/fetch?url=`** — fetch on demand, auto-cached
 - **`/ask?q=`** — search the existing public cache with natural questions and compact, diverse passages
+- **`/projects`** — private research plans, runs, evidence, reviewed changes and revocable viewer shares
 - **`/collections`** — create and manage authenticated watched-source collections
 - **`/health`**, **`/status-data`** — actual dependency checks and recorded operational metrics
 
@@ -142,7 +143,7 @@ If no handler matches (or the handler returns nothing), the URL enters the multi
 | 4 | Wayback, Arquivo, Common Crawl, archive.ph; RSS and scholarly/discussion sources | Labeled historical or partial fallbacks |
 | 5 | Open Graph metadata | Metadata only; insufficient stubs are failures |
 
-A successful hosted result stops a slower provider after a 200 ms comparison window. Repeated provider failures trigger a short cooldown. Direct-host health is tracked per host. Historical snapshots never outrun live sources; `noCache` disables archives unless `allowArchive` is explicitly true.
+Within live tiers 1–3, successful provider timings can influence ordering in the current session. Direct-origin observations are scoped to the host; hosted-provider observations are shared across that session. Cold-start ordering and tier boundaries stay intact. These observations are not persisted or shared. A successful hosted result stops a slower provider after a 200 ms comparison window. Repeated provider failures trigger a short cooldown. Direct-host health is tracked per host. Historical snapshots never outrun live sources; `noCache` disables archives unless `allowArchive` is explicitly true.
 
 ### 4. Caching
 
@@ -162,6 +163,7 @@ Fetch a URL and return its content as clean markdown.
 - `timeoutMs` — Overall deadline, including downloads (default 25000; research 35000)
 - `maxAgeSeconds` — Maximum cache age (default 3600; 0 forces retrieval)
 - `allowArchive` — Permit labeled historical fallbacks (disabled by `noCache` unless explicitly enabled)
+- `maxProviderAttempts` (integer, optional, 1–100) — Maximum fallback strategy invocations, shared across every URL in this tool call. Handlers and cache reads are separate; one strategy may make several HTTP requests. Omit for the full fallback chain.
 
 Long pages are truncated at `maxLength` with a notice telling the agent which `startIndex` continues the content. Structured output reports `source`, `quality`, `contentLength`, `truncated`, `nextStartIndex`, and `cacheAgeSeconds` so agents can branch on them programmatically. It also reports `completeness`, `sourceKind`, `retrievedAt`, `verifiedAt`, `checkedAt`, `validation` when available, `canonicalUrl`, `contentHash`, and `title`. Batch and research use the same evidence fields. Historical sources also expose `archivedAt` when known. Research includes verbatim relevant passages with offsets and citation URLs; set `passagesOnly` to return those excerpts instead of full documents.
 
@@ -172,7 +174,7 @@ Direct image URLs (`.png`, `.jpg`, `.gif`, `.webp`, up to 5 MB) are returned as 
 Fetch up to 10 URLs in parallel, each through the same handler/fallback chain.
 
 - `urls` (string[], required, 1-10) — URLs to fetch
-- `maxTier`, `noCache` — as in `fetch`
+- `maxTier`, `noCache`, `maxProviderAttempts` — as in `fetch`; the provider budget is shared across the batch
 - `maxLength` (number, optional, default 20000) — Per-URL character budget
 
 ### `research`
@@ -186,8 +188,9 @@ Search the web and fetch the top results in one call — replaces a search follo
 - `freshness` (string, optional) — `day`, `week`, `month`, or `year`
 - `passagesOnly` (boolean, optional) — Return query-relevant excerpts instead of full documents; `maxLength` caps source-text characters per result, excluding labels and citation links
 - `timeoutMs` (number, optional) — Overall search and retrieval deadline, default 35000
+- `maxProviderAttempts` — Shared fallback strategy budget across the fetched results
 
-Passage offsets refer to the full retrieved Markdown, not the formatted tool response. Selected passages are nonsequential, so passage-only results do not provide a `nextStartIndex`.
+Passages include `headingPath`, `kind` (`paragraph`, `code`, `table`, or `list`) and `truncated` structure metadata. Code and tables are preserved as units when they fit; clipped content is explicitly labeled. Passage offsets refer to the full retrieved Markdown, not the formatted tool response. Selected passages are nonsequential, so passage-only results do not provide a `nextStartIndex`.
 
 ### `search`
 
@@ -203,15 +206,49 @@ Uses Brave Search API if `BRAVE_API_KEY` is set, then SearXNG (`SEARXNG_URL`, or
 
 An empty response tries the next provider. Structured output records `status` (`ok` or `no_results`) and `attempts` with `success`, `empty`, or `unavailable` for each attempted provider. A provider outage is not silently presented as a successful search with no matches. Research exposes the corresponding `searchStatus` and `searchAttempts`.
 
+### `research_workspace`
+
+Use the same private project in [agentsweb](https://agentsweb.org/workspace) and your MCP client. A typical sequence is `create` → `plan` → inspect/edit the proposed plan → `set_plan` → `run` → `get` → `evidence`. Planning does not start retrieval. `get` returns saved requirements, notes, preferences, the matrix, progress and pending proposals.
+
+Actions: `create`, `get`, `update`, `plan`, `set_plan`, `run`, `pause`, `cancel`, `evidence`, `review`, `share`, `revoke_share`, and `export`. Except `create`, supply `projectId`. A plan contains up to six `entities` (`name`, optional public `url`) and six `criteria` (`name`, optional `description`). The service applies its own validation and resource caps.
+
+```json
+{
+  "action": "create",
+  "question": "Compare Cloudflare Workers and Vercel for a small public app",
+  "requirements": "Keep deployment simple; flag uncertain limits",
+  "budget": { "max_sources": 8, "max_seconds": 180, "max_ai_tokens": 16000 }
+}
+```
+
+Creation returns a one-time `privateCredential` and remembers that editor key for the current server session. To reopen a browser-created project or survive a restart, securely set `INTERCEPT_WORKSPACES` in your MCP server configuration as a JSON map of project UUIDs to their access keys:
+
+```json
+{
+  "env": {
+    "INTERCEPT_WORKSPACES": "{\"11111111-1111-4111-8111-111111111111\":\"REPLACE_WITH_YOUR_PRIVATE_64_HEX_ACCESS_KEY\"}"
+  }
+}
+```
+
+This is a credential configuration example, not a tool argument. Never commit the key or put it in a prompt, public URL or ordinary export. The browser's private recovery download contains project credentials. Anyone with an editor key can change the project; a viewer key only reads it. The server stores key hashes and has no account-based recovery. Project requests go directly to the fixed agentsweb origin, refuse redirects, and never enter the public retrieval pipeline.
+
+`pause` preserves progress; `run` with `resume: true` continues the same run and remaining budget. `cancel` ends that run. `review` requires `proposalId` and `reviewAction: "accept" | "dismiss"`; inspect the proposal and pass `expectedRevision` when available. Source updates never silently replace an existing cell. Use `evidenceId` for frozen quotes, and `format: "json" | "markdown" | "csv"` for exports. Viewer shares omit private notes and can be revoked using `shareId`.
+
+Public source content may enter the shared cache. Model-generated interpretations are labeled inference even when their quotes match; exact citation validation is not factual verification. Missing evidence remains a gap. Source, model and scheduling availability can limit a run. See the [workspace API contract](https://github.com/bighippoman/agentsweb/blob/main/docs/research-workspace.md).
+
 ## Verification and live benchmarks
 
 ```bash
 npm ci
 npm run check
 npm run benchmark
+npm run evaluate
 ```
 
-Deterministic tests run on pull requests. The separate [daily public benchmark](https://github.com/bighippoman/intercept-mcp/actions/workflows/benchmark.yml) exercises four public documentation/metadata fixtures through the real stdio MCP server, checking expected content, evidence, output bounds and elapsed time. Missing results fail the sample rather than silently passing. Each run retains a JSON report for 30 days. This small sample measures those URLs at that time; it is not a universal retrieval success rate. `npm run test:live` retains the broader provider-specific exploratory suite.
+Deterministic tests and the offline retrieval evaluation run on pull requests. The evaluation uses 26 hand-authored questions across eight synthetic topics, with development and held-out topic groups, equal 900-character budgets and an independent fixed-window lexical baseline. It checks evidence recall, exact offsets, output limits, code/table preservation and bounded routing. The generated report records its dataset hash and limitations. It does not measure global search, model answer accuracy or general live-web success.
+
+The separate [daily public benchmark](https://github.com/bighippoman/intercept-mcp/actions/workflows/benchmark.yml) exercises four public documentation/metadata fixtures through the real stdio MCP server, checking expected content, evidence, output bounds and elapsed time. Missing results fail the sample rather than silently passing. Each run retains a JSON report for 30 days. This small sample measures those URLs at that time; it is not a universal retrieval success rate. `npm run test:live` retains the broader provider-specific exploratory suite.
 
 ### `extract`
 
@@ -262,6 +299,7 @@ Fetch a URL and extract the key points from the content.
 | `BRAVE_API_KEY` | No | [Brave Search API](https://brave.com/search/api/) key for search |
 | `SEARXNG_URL` | No | Self-hosted SearXNG instance URL (recommended) |
 | `GITHUB_TOKEN` | No | GitHub token raising API rate limits for the issue/PR/release handler |
+| `INTERCEPT_WORKSPACES` | No | Private JSON map of project UUID → editor or viewer access key for `research_workspace`; never include keys in tool arguments |
 | `INTERCEPT_AUTH` | No | JSON map of domain → headers/cookies, to fetch content you're logged in to (see [Per-domain authentication](#per-domain-authentication-intercept_auth)) |
 | `CF_API_TOKEN` | No | Cloudflare API token with "Browser Rendering - Edit" permission |
 | `CF_ACCOUNT_ID` | No | Cloudflare account ID (required if `CF_API_TOKEN` is set) |
@@ -400,6 +438,6 @@ Each fetcher result is scored for quality. Automatic fail on:
 
 ## Validate and release
 
-`npm run check` runs deterministic regression tests and builds the package. `npm run test:live` is the optional network smoke suite; provider availability can vary. `npm pack` produces a reviewable release tarball. `npm publish` runs the deterministic checks again. CI tests Node.js 22 and 24.
+`npm run check` runs deterministic regression tests, builds the package and runs the offline evidence evaluation. `npm run test:live` is the optional network smoke suite; provider availability can vary. `npm pack` produces a reviewable release tarball. `npm publish` runs the deterministic checks again. CI tests Node.js 22 and 24.
 
 Version 6 preserves functional URL variants and changes fallback ordering to live-first. Consumers should use completeness and sourceKind, rather than assuming every successful result is a complete live document. Source content is untrusted data; extraction quality is not an instruction-safety guarantee.

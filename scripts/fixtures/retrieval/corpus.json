@@ -1,0 +1,257 @@
+{
+  "description": "Hand-authored synthetic documents and independent question/evidence judgments. Development and held-out topic groups are fixed; these are local relevance/structure checks, not measured real-web coverage or factual advice.",
+  "documents": [
+    {
+      "id": "api",
+      "split": "development",
+      "category": "developer documentation",
+      "markdown": "# Nimbus API\n\nNimbus accepts JSON requests over HTTPS. The API reference contains authentication, rate limits and pagination instructions.\n\n## Authentication\n\nSend the project key in the Authorization header as Bearer followed by the key. Never place the project key in the URL. Keys can be rotated from project settings.\n\n## Rate limits\n\n| Plan | Requests per minute | Burst |\n| --- | --- | --- |\n| Starter | 60 | 10 |\n| Team | 600 | 100 |\n\n## Pagination\n\nA response includes next_cursor when another page is available. Send that value as cursor on the next request. An absent next_cursor means the result set is complete.\n\n## Error handling\n\nHTTP 429 indicates the request allowance was exceeded. Honor Retry-After before sending another request. Authentication failures use HTTP 401, not HTTP 429."
+    },
+    {
+      "id": "python",
+      "split": "development",
+      "category": "code tutorial",
+      "markdown": "# Python control flow\n\nPython programs execute statements in order. Functions organize reusable behavior; modules collect related definitions.\n\n## for statements\n\nA for statement visits each item in an iterable in order. The loop variable receives the next item before the loop body executes.\n\n```python\nfor name in [\"Ada\", \"Lin\"]:\n    print(name.upper())\n```\n\n## Early exit\n\nThe break statement exits the innermost loop. The continue statement skips the remainder of the current iteration. A loop else clause runs only if iteration ends without break.\n\n## Event loops\n\nAn asyncio event loop schedules tasks and callbacks. Event loops work with asynchronous network operations; they do not explain the syntax of the for statement."
+    },
+    {
+      "id": "release",
+      "split": "development",
+      "category": "release notes",
+      "markdown": "# Atlas release notes\n\nThis page records changes to Atlas releases. Dates identify the release, not a promise of current service availability.\n\n## Version 3.2 — 2026-09-14\n\nVersion 3.2 introduces CSV export for comparison tables. JSON export remains available. The legacy XML export was removed in this release.\n\n## Version 3.1 — 2026-07-02\n\nVersion 3.1 introduced encrypted project backups. Backups exclude temporary browser sessions and access tokens.\n\n## Upgrade notes\n\nBefore upgrading from 3.1 to 3.2, replace XML integrations with JSON or CSV. Previously saved projects remain readable after the upgrade."
+    },
+    {
+      "id": "policy",
+      "split": "development",
+      "category": "product policy",
+      "markdown": "# Boreal return policy\n\nThis fictional policy is used only to evaluate evidence retrieval. It describes returns, shipping and warranty terms.\n\n## Return window\n\nUnused products may be returned within 30 days of delivery. A receipt or order number is required. The return window begins on delivery, not the order date.\n\n## Exceptions\n\nPersonalized products cannot be returned unless defective. Opened consumables are excluded from the standard return policy.\n\n## Shipping\n\nThe buyer pays return shipping for a change of mind. Boreal pays return shipping for a defective item after support approves the claim."
+    },
+    {
+      "id": "experiment",
+      "split": "held-out",
+      "category": "research methods",
+      "markdown": "# Cedar field study\n\nThe fictional Cedar study compared two seed treatments across several plots. This fixture tests whether an excerpt preserves method limitations alongside reported results.\n\n## Design\n\nThe trial included 48 plots across three farms. Plots were randomly assigned to treatment or control within each farm. Outcomes were assessed after eight weeks.\n\n## Results\n\nTreatment plots had a median yield of 4.8 tonnes per hectare, compared with 4.3 for control plots. The absolute difference was 0.5 tonnes per hectare.\n\n## Limitations\n\nThe study ran for one season in a single region. Its results do not establish performance in different climates or over multiple seasons. No economic cost comparison was conducted."
+    },
+    {
+      "id": "operations",
+      "split": "held-out",
+      "category": "incident procedure",
+      "markdown": "# Harbor operational handbook\n\nHarbor processes background jobs from a durable queue. The following fictional procedures describe diagnosis and recovery without claiming a real service guarantee.\n\n## Stalled queue\n\nA job is considered stalled when its lease expires before completion. Recover it by acquiring a new lease before requeuing. Never mark the job successful merely because it was delivered.\n\n## Recovery command\n\n```sh\nharbor jobs inspect --state stalled\nharbor jobs retry --require-expired-lease\n```\n\n## Duplicate delivery\n\nEach task has an immutable idempotency key. Completing a task uses a conditional update on that key and the current lease. Duplicate deliveries cannot create a second result.\n\n## Escalation\n\nStop automatic retries after four failed attempts. Preserve the last failure reason and notify the operator."
+    },
+    {
+      "id": "comparison",
+      "split": "held-out",
+      "category": "product comparison table",
+      "markdown": "# Orion battery comparison\n\nThese fictional products are evaluated under the same laboratory conditions. Values describe this fixture and are not purchasing advice.\n\n## Measured specifications\n\n| Model | Capacity (Wh) | Mass (kg) | Recharge time (hours) |\n| --- | --- | --- | --- |\n| Orion Mini | 240 | 3.1 | 2.0 |\n| Orion Field | 480 | 5.4 | 3.5 |\n| Orion Base | 960 | 10.2 | 5.0 |\n\n## Test conditions\n\nRecharge time was measured using the supplied mains charger at 22 degrees Celsius. Solar charging was not tested. Capacity was measured at a constant 60-watt load.\n\n## Limits\n\nNo waterproof rating was measured. Do not infer weather resistance from the product names."
+    },
+    {
+      "id": "unicode",
+      "split": "held-out",
+      "category": "multilingual notes",
+      "markdown": "# Río project 🌊\n\nThe fictional Río project stores notes in Unicode. Accents and emoji are preserved in source offsets.\n\n## Reunión\n\nLa reunión de revisión será el martes a las 14:30 en la sala Norte. Ana preparará el informe y Luis revisará las referencias.\n\n## Data handling\n\nExports preserve accented names such as Río and Lucía. Character offsets address the original Markdown; they are not byte offsets.\n\n## Availability\n\nThe team has not chosen a launch date. This absence must remain an open question rather than a generated date."
+    }
+  ],
+  "questions": [
+    {
+      "id": "auth",
+      "document": "api",
+      "query": "Where should I put the Nimbus project key?",
+      "evidence": [
+        "Send the project key in the Authorization header as Bearer followed by the key.",
+        "Never place the project key in the URL."
+      ]
+    },
+    {
+      "id": "api-table",
+      "document": "api",
+      "query": "Team requests per minute burst limit",
+      "evidence": [
+        "| Plan | Requests per minute | Burst |",
+        "| Team | 600 | 100 |"
+      ],
+      "kind": "table"
+    },
+    {
+      "id": "pagination",
+      "document": "api",
+      "query": "How do I know pagination is complete?",
+      "evidence": ["An absent next_cursor means the result set is complete."]
+    },
+    {
+      "id": "for-code",
+      "document": "python",
+      "query": "Python for name print upper example",
+      "evidence": [
+        "for name in [\"Ada\", \"Lin\"]:",
+        "    print(name.upper())"
+      ],
+      "kind": "code"
+    },
+    {
+      "id": "for-meaning",
+      "document": "python",
+      "query": "How do Python for loops work?",
+      "evidence": ["A for statement visits each item in an iterable in order."]
+    },
+    {
+      "id": "break",
+      "document": "python",
+      "query": "When does a loop else clause run after break?",
+      "evidence": [
+        "A loop else clause runs only if iteration ends without break."
+      ]
+    },
+    {
+      "id": "release-format",
+      "document": "release",
+      "query": "What export formats changed in version 3.2?",
+      "evidence": [
+        "Version 3.2 introduces CSV export for comparison tables.",
+        "The legacy XML export was removed in this release."
+      ]
+    },
+    {
+      "id": "backup",
+      "document": "release",
+      "query": "Do encrypted project backups include access tokens?",
+      "evidence": [
+        "Backups exclude temporary browser sessions and access tokens."
+      ]
+    },
+    {
+      "id": "release-date",
+      "document": "release",
+      "query": "When was Atlas version 3.1 released?",
+      "evidence": ["## Version 3.1 — 2026-07-02"]
+    },
+    {
+      "id": "returns",
+      "document": "policy",
+      "query": "When does the 30 day return window begin?",
+      "evidence": [
+        "Unused products may be returned within 30 days of delivery.",
+        "The return window begins on delivery, not the order date."
+      ]
+    },
+    {
+      "id": "exception",
+      "document": "policy",
+      "query": "Can personalized products be returned?",
+      "evidence": ["Personalized products cannot be returned unless defective."]
+    },
+    {
+      "id": "shipping",
+      "document": "policy",
+      "query": "Who pays return shipping for a defective item?",
+      "evidence": [
+        "Boreal pays return shipping for a defective item after support approves the claim."
+      ]
+    },
+    {
+      "id": "plots",
+      "document": "experiment",
+      "query": "How many plots and farms were in the trial?",
+      "evidence": ["The trial included 48 plots across three farms."]
+    },
+    {
+      "id": "yield",
+      "document": "experiment",
+      "query": "What was the treatment yield difference?",
+      "evidence": [
+        "Treatment plots had a median yield of 4.8 tonnes per hectare, compared with 4.3 for control plots.",
+        "The absolute difference was 0.5 tonnes per hectare."
+      ]
+    },
+    {
+      "id": "limits",
+      "document": "experiment",
+      "query": "Can the study establish performance in different climates?",
+      "evidence": [
+        "The study ran for one season in a single region.",
+        "Its results do not establish performance in different climates or over multiple seasons."
+      ]
+    },
+    {
+      "id": "recovery-code",
+      "document": "operations",
+      "query": "harbor stalled jobs recovery command require expired lease",
+      "evidence": [
+        "harbor jobs inspect --state stalled",
+        "harbor jobs retry --require-expired-lease"
+      ],
+      "kind": "code"
+    },
+    {
+      "id": "duplicate",
+      "document": "operations",
+      "query": "How are duplicate task deliveries prevented from creating a second result?",
+      "evidence": [
+        "Completing a task uses a conditional update on that key and the current lease.",
+        "Duplicate deliveries cannot create a second result."
+      ]
+    },
+    {
+      "id": "retries",
+      "document": "operations",
+      "query": "How many failed attempts before automatic retries stop?",
+      "evidence": ["Stop automatic retries after four failed attempts."]
+    },
+    {
+      "id": "capacity-table",
+      "document": "comparison",
+      "query": "Orion Field capacity mass recharge time",
+      "evidence": [
+        "| Model | Capacity (Wh) | Mass (kg) | Recharge time (hours) |",
+        "| Orion Field | 480 | 5.4 | 3.5 |"
+      ],
+      "kind": "table"
+    },
+    {
+      "id": "conditions",
+      "document": "comparison",
+      "query": "What temperature and charger were used for recharge time?",
+      "evidence": [
+        "Recharge time was measured using the supplied mains charger at 22 degrees Celsius."
+      ]
+    },
+    {
+      "id": "waterproof",
+      "document": "comparison",
+      "query": "What waterproof rating was measured?",
+      "evidence": ["No waterproof rating was measured."]
+    },
+    {
+      "id": "meeting",
+      "document": "unicode",
+      "query": "Cuándo será la reunión de revisión y en qué sala?",
+      "evidence": [
+        "La reunión de revisión será el martes a las 14:30 en la sala Norte."
+      ]
+    },
+    {
+      "id": "unicode-offset",
+      "document": "unicode",
+      "query": "Do character offsets count bytes in original Markdown?",
+      "evidence": [
+        "Character offsets address the original Markdown; they are not byte offsets."
+      ]
+    },
+    {
+      "id": "unknown-launch",
+      "document": "unicode",
+      "query": "What is the launch date?",
+      "evidence": ["The team has not chosen a launch date."]
+    },
+    {
+      "id": "absent-subject",
+      "document": "api",
+      "query": "quasar neutrino oscillation spectroscopy",
+      "evidence": []
+    },
+    {
+      "id": "absent-heldout",
+      "document": "comparison",
+      "query": "archaeological ceramic isotope provenance",
+      "evidence": []
+    }
+  ]
+}

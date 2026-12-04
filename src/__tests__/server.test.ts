@@ -41,7 +41,7 @@ describe("MCP Server Integration", () => {
   });
 
   describe("tools/list", () => {
-    it("lists fetch, fetch_batch, research, search, and extract tools", async () => {
+    it("lists five retrieval tools and the research workspace tool", async () => {
       const result = await client.listTools();
       const names = result.tools.map((t) => t.name);
       expect(names).toContain("fetch");
@@ -49,7 +49,8 @@ describe("MCP Server Integration", () => {
       expect(names).toContain("research");
       expect(names).toContain("search");
       expect(names).toContain("extract");
-      expect(result.tools).toHaveLength(5);
+      expect(names).toContain("research_workspace");
+      expect(result.tools).toHaveLength(6);
     });
 
     it("fetch tool exposes an outputSchema with pagination fields", async () => {

@@ -2,6 +2,7 @@ import type { Fetcher, FetchResult, PipelineResult, PipelineOptions, AttemptReco
 import { detectBlock, buildDiagnosis, type BlockReason } from "./classify.js";
 
 import { throwIfCancelled, withRequestDeadline } from "./request-context.js";
+import { providerHealthKey } from "./provider-health.js";
 
 const DEFAULT_QUALITY_THRESHOLD = 0.3;
 const PARALLEL_TIER = 2;
@@ -15,19 +16,25 @@ export async function runPipeline(
   // Tiers must run in ascending order, and the parallel-tier grouping below
   // only batches *consecutive* entries — a stable sort guarantees both
   // regardless of how callers ordered the array.
-  const orderedFetchers = fetchers.filter((f) => allowArchive || !/^(wayback|arquivo|archive-ph|common-crawl)$/.test(f.name)).sort((a, b) => a.tier - b.tier);
+  const budget = options.providerBudget ?? (options.maxProviderAttempts === undefined ? undefined : { remaining: options.maxProviderAttempts, limit: options.maxProviderAttempts });
+  const orderedFetchers = fetchers.filter((f) => allowArchive || !/^(wayback|arquivo|archive-ph|common-crawl)$/.test(f.name)).sort((a, b) =>
+    a.tier - b.tier || (health && a.tier <= 3 ? health.expectedCost(providerHealthKey(a.name,url)) - health.expectedCost(providerHealthKey(b.name,url)) : 0));
+  const skipped = new Map<Fetcher, string>();
   const invoke = async (f: Fetcher): Promise<FetchResult | null> => {
     throwIfCancelled();
-    const healthKey = /^(raw|markdown-endpoint|stealth)$/.test(f.name) ? `${f.name}:${new URL(url).host}` : f.name;
-    if (health && !health.available(healthKey)) return null;
+    const healthKey = providerHealthKey(f.name, url);
+    if (health && !health.available(healthKey)) { skipped.set(f, "Provider is cooling down"); return null; }
+    if (budget && budget.remaining <= 0) { skipped.set(f, "Fallback strategy budget exhausted"); return null; }
+    if (budget) budget.remaining--;
+    const started = Date.now();
     try {
       const result = await f.fetch(url);
       throwIfCancelled();
-      health?.record(healthKey, !!result && result.quality >= qualityThreshold);
+      health?.record(healthKey, !!result && result.quality >= qualityThreshold, Date.now() - started);
       return result;
     } catch (error) {
       throwIfCancelled();
-      health?.record(healthKey, false);
+      health?.record(healthKey, false, Date.now() - started);
       throw error;
     }
   };
@@ -38,6 +45,10 @@ export async function runPipeline(
   let i = 0;
   while (i < orderedFetchers.length) {
     throwIfCancelled();
+    if (budget && budget.remaining <= 0) {
+      attempts.push({ name: "provider-budget", status: "skipped", reason: `Fallback strategy budget of ${budget.limit} exhausted` });
+      break;
+    }
     const fetcher = orderedFetchers[i];
 
     if (fetcher.tier > maxTier) {
@@ -83,7 +94,7 @@ export async function runPipeline(
 
         const result = settled.value;
         if (!result) {
-          attempts.push({ name: f.name, status: "failed", reason: "returned null" });
+          attempts.push({ name: f.name, status: skipped.has(f) ? "skipped" : "failed", reason: skipped.get(f) ?? "returned null" });
           continue;
         }
 
@@ -124,7 +135,7 @@ export async function runPipeline(
       const result = await invoke(fetcher);
 
       if (!result) {
-        attempts.push({ name: fetcher.name, status: "failed", reason: "returned null" });
+        attempts.push({ name: fetcher.name, status: skipped.has(fetcher) ? "skipped" : "failed", reason: skipped.get(fetcher) ?? "returned null" });
         i++;
         continue;
       }
@@ -154,7 +165,7 @@ export async function runPipeline(
   }
 
   return {
-    result: { content: `Failed to fetch content from ${url}. All ${attempts.length} strategies failed.`, source: "none", quality: 0, timing: 0 },
+    result: { content: `Failed to fetch content from ${url}. ${budget && budget.remaining <= 0 ? `Fallback strategy budget of ${budget.limit} exhausted.` : `All ${attempts.length} strategies failed.`}`, source: "none", quality: 0, timing: 0 },
     attempts,
     diagnosis,
   };

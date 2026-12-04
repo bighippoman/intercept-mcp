@@ -3,6 +3,7 @@ import { z } from "zod";
 import { createHash } from "node:crypto";
 import { withRequestDeadline, throwIfCancelled, requestSignal } from "./request-context.js";
 import { relevantPassages } from "./passages.js";
+import { registerWorkspaceTool } from "./workspace-tools.js";
 import { ProviderHealth } from "./provider-health.js";
 import { SingleFlight } from "./single-flight.js";
 import { normalizeUrl } from "./normalize.js";
@@ -44,7 +45,7 @@ import { braveSearch } from "./search/brave.js";
 import { searxngSearch } from "./search/searxng.js";
 import { duckduckgoSearch } from "./search/duckduckgo.js";
 import { sharedCacheRead, sharedCacheWrite } from "./shared-cache.js";
-import type { Fetcher, Handler, PipelineResult, SearchOptions, SearchResponse } from "./types.js";
+import type { Fetcher, Handler, PipelineResult, SearchOptions, SearchResponse, ProviderBudget } from "./types.js";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -100,6 +101,7 @@ interface FetchOptions {
   maxAgeSeconds?: number;
   allowArchive?: boolean;
   health?: ProviderHealth;
+  providerBudget?: ProviderBudget;
   maxTier?: number;
   noCache?: boolean;
   /** Return direct image URLs as an image content block (default true). */
@@ -160,7 +162,7 @@ async function performFetchInner(
   }
 
   if (!noCache) {
-    if (cache.isFailure(failureKey)) {
+    if (!options.providerBudget && cache.isFailure(failureKey)) {
       return failureOutcome(
         `Failed to fetch content from ${normalizedUrl}. This URL failed earlier in this session and was not re-attempted. Pass noCache: true to force a retry.`,
         "session-cache",
@@ -227,12 +229,12 @@ async function performFetchInner(
 
   // Authenticated pages must use direct origin requests, never anonymous intermediaries.
   const fetchers = authed || githubToken || sensitiveUrl ? [markdownEndpointFetcher, rawFetcher] : FETCHERS;
-  const pipelineResult = await runPipeline(normalizedUrl, fetchers, { maxTier, allowArchive, health: authed ? undefined : health });
+  const pipelineResult = await runPipeline(normalizedUrl, fetchers, { maxTier, allowArchive, providerBudget: options.providerBudget, health: authed || githubToken || sensitiveUrl ? undefined : health });
   throwIfCancelled();
   pipelineResult.result = enrichResult(pipelineResult.result, normalizedUrl);
 
   if (pipelineResult.result.source === "none") {
-    cache.setFailure(failureKey);
+    if (!options.providerBudget) cache.setFailure(failureKey);
     return { ok: false, pipelineResult };
   }
 
@@ -247,6 +249,9 @@ async function performFetchInner(
 }
 
 const flights = new WeakMap<LRUCache, SingleFlight<FetchOutcome>>();
+const budgetIds = new WeakMap<ProviderBudget, number>();
+let nextBudgetId = 0;
+function providerBudget(limit?: number): ProviderBudget | undefined { return limit === undefined ? undefined : { limit, remaining: limit }; }
 
 function enrichResult(result: PipelineResult["result"], url: string): PipelineResult["result"] {
   if (result.source === "none") return { ...result, completeness: "unavailable" };
@@ -267,7 +272,8 @@ export async function performFetch(cache: LRUCache, url: string, options: FetchO
   if (parent) options.signal = options.signal ? AbortSignal.any([parent, options.signal]) : parent;
   let flight = flights.get(cache);
   if (!flight) { flight = new SingleFlight(); flights.set(cache, flight); }
-  const key = JSON.stringify([url, options.maxTier, options.noCache, options.allowImage, options.maxAgeSeconds, options.allowArchive, options.timeoutMs]);
+  if (options.providerBudget && !budgetIds.has(options.providerBudget)) budgetIds.set(options.providerBudget, ++nextBudgetId);
+  const key = JSON.stringify([url, options.maxTier, options.noCache, options.allowImage, options.maxAgeSeconds, options.allowArchive, options.timeoutMs, options.providerBudget ? budgetIds.get(options.providerBudget) : null]);
   try {
     return await flight.run(key, options.signal, (signal) =>
       withRequestDeadline(options.timeoutMs ?? 25_000, signal, () => performFetchInner(cache, url, options)));
@@ -399,8 +405,10 @@ export function createServer(): McpServer {
     name: "intercept",
     version: PKG_VERSION,
   });
+  registerWorkspaceTool(server);
 
   const retrievalInputs = {
+    maxProviderAttempts: z.number().int().min(1).max(100).optional().describe("Maximum fallback strategy invocations across this tool call, shared across URLs. Handlers and cache reads are separate; a strategy may make multiple HTTP requests. Omit for the existing full fallback chain."),
     timeoutMs: z.number().int().min(500).max(120_000).optional().describe("Overall retrieval deadline in milliseconds, including downloads (default 25000)"),
     maxAgeSeconds: z.number().int().min(0).max(2_592_000).optional().describe("Oldest acceptable cached retrieval in seconds; 0 forces retrieval (default 3600)"),
     allowArchive: z.boolean().optional().describe("Allow labeled historical snapshots after live retrieval fails; disabled by noCache unless explicitly enabled"),
@@ -472,9 +480,10 @@ export function createServer(): McpServer {
         openWorldHint: true,
       },
     },
-    async ({ url, maxTier, maxLength, startIndex, noCache, timeoutMs, maxAgeSeconds, allowArchive }, extra) => {
+    async ({ url, maxTier, maxLength, startIndex, noCache, timeoutMs, maxAgeSeconds, allowArchive, maxProviderAttempts }, extra) => {
       const normalizedUrl = normalizeUrl(url);
-      const outcome = await performFetch(cache, normalizedUrl, { maxTier, noCache: noCache || maxAgeSeconds === 0, timeoutMs, maxAgeSeconds, allowArchive, signal: extra.signal, health });
+      const budget = providerBudget(maxProviderAttempts);
+      const outcome = await performFetch(cache, normalizedUrl, { maxTier, noCache: noCache || maxAgeSeconds === 0, timeoutMs, maxAgeSeconds, allowArchive, signal: extra.signal, health, providerBudget: budget });
 
       if (!outcome.ok) {
         return {
@@ -552,12 +561,13 @@ export function createServer(): McpServer {
         openWorldHint: true,
       },
     },
-    async ({ urls, maxTier, maxLength, noCache, timeoutMs, maxAgeSeconds, allowArchive }, extra) => {
+    async ({ urls, maxTier, maxLength, noCache, timeoutMs, maxAgeSeconds, allowArchive, maxProviderAttempts }, extra) => {
       const perUrlLength = maxLength ?? DEFAULT_BATCH_MAX_LENGTH;
       const normalized = [...new Set(urls.map(normalizeUrl))];
+      const budget = providerBudget(maxProviderAttempts);
 
       const outcomes = await Promise.all(
-        normalized.map((u) => performFetch(cache, u, { maxTier, noCache: noCache || maxAgeSeconds === 0, timeoutMs, maxAgeSeconds, allowArchive, signal: extra.signal, health, allowImage: false }))
+        normalized.map((u) => performFetch(cache, u, { maxTier, noCache: noCache || maxAgeSeconds === 0, timeoutMs, maxAgeSeconds, allowArchive, signal: extra.signal, health, providerBudget: budget, allowImage: false }))
       );
 
       const sections: string[] = [];
@@ -595,6 +605,7 @@ export function createServer(): McpServer {
       inputSchema: {
         passagesOnly: z.boolean().optional().describe("Return query-relevant verbatim passages instead of full documents"),
         timeoutMs: retrievalInputs.timeoutMs,
+        maxProviderAttempts: retrievalInputs.maxProviderAttempts,
         query: z.string().describe("Search query"),
         count: z
           .number()
@@ -624,7 +635,7 @@ export function createServer(): McpServer {
             ...fetchOutputSchema,
             title: z.string(),
             fetched: z.boolean(),
-            passages: z.array(z.object({text:z.string(),heading:z.string(),startIndex:z.number(),endIndex:z.number(),citationUrl:z.string()})).optional(),
+            passages: z.array(z.object({text:z.string(),heading:z.string(),startIndex:z.number(),endIndex:z.number(),citationUrl:z.string(),headingPath:z.array(z.string()).optional(),kind:z.enum(["paragraph","code","table","list"]).optional(),truncated:z.boolean().optional()})).optional(),
           })
         ),
       },
@@ -635,7 +646,7 @@ export function createServer(): McpServer {
         openWorldHint: true,
       },
     },
-    async ({ query, count, maxLength, site, freshness, timeoutMs, passagesOnly }, extra) => withRequestDeadline(timeoutMs ?? 35_000, extra.signal, async () => {
+    async ({ query, count, maxLength, site, freshness, timeoutMs, passagesOnly, maxProviderAttempts }, extra) => withRequestDeadline(timeoutMs ?? 35_000, extra.signal, async () => {
       const progressToken = extra._meta?.progressToken;
       if (progressToken !== undefined) await extra.sendNotification({method:"notifications/progress",params:{progressToken,progress:0,total:count+1,message:"Finding sources"}});
       const searchResult = await runSearch(query, count, { site, freshness });
@@ -660,8 +671,9 @@ export function createServer(): McpServer {
 
       const perUrlLength = maxLength ?? DEFAULT_BATCH_MAX_LENGTH;
       const top = searchResult.results.slice(0, count);
+      const budget = providerBudget(maxProviderAttempts);
       const outcomes = await Promise.all(
-        top.map((r) => performFetch(cache, normalizeUrl(r.url), { allowImage: false, signal: extra.signal, health }))
+        top.map((r) => performFetch(cache, normalizeUrl(r.url), { allowImage: false, signal: extra.signal, health, providerBudget: budget }))
       );
 
       const sections: string[] = [`# Research: ${query}`, `search source: ${searchResult.source}`, ""];

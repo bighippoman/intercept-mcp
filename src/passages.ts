@@ -1,9 +1,14 @@
+import { documentSpans, type StructuredSpan } from "./document-structure.js";
+
 export interface CitablePassage {
   text: string;
   heading: string;
   startIndex: number;
   endIndex: number;
   citationUrl: string;
+  headingPath?: string[];
+  kind?: StructuredSpan["kind"];
+  truncated?: boolean;
 }
 
 const STOP_WORDS = new Set([
@@ -25,33 +30,28 @@ function citationUrl(url: string, text: string): string {
 
 /** Rank bounded, non-overlapping verbatim excerpts. Offsets address the original document. */
 export function relevantPassages(content: string, query: string, url: string, limit = 3, maxCharacters = 6000): CitablePassage[] {
-  const terms = [...new Set(words(query).filter((word) => !STOP_WORDS.has(word)).map(termForm))];
+  const technical = /\bfor\s+(?:loops?|statements?|comprehensions?)\b/i.test(query);
+  const howWorks = /^\s*how\b[\s\S]*\bworks?\s*[?!.]*\s*$/i.test(query);
+  const terms = [...new Set(words(query).filter((word) => (technical && word === "for" || !STOP_WORDS.has(word)) && !(howWorks && /^(work|works)$/.test(word))).map(termForm))];
   const budget = Math.max(0, Math.floor(Number.isFinite(maxCharacters) ? maxCharacters : 6000));
   if (!terms.length || !budget || limit <= 0) return [];
-  const size = Math.min(1200, budget), overlap = Math.min(160, Math.floor(size / 5));
+  const size = Math.min(1200, budget);
   const candidates: Array<CitablePassage & { score: number; vocabulary: Set<string> }> = [];
-  const headings = [...content.matchAll(/^#{1,6}\s+(.+)$/gm)];
-  let headingIndex = 0, heading = headings[0]?.[1] ?? url;
-
-  for (let start = 0; start < content.length;) {
-    while (headingIndex < headings.length && headings[headingIndex].index! <= start) heading = headings[headingIndex++][1];
-    let end = Math.min(start + size, content.length);
-    if (end < content.length) {
-      const boundary = content.lastIndexOf("\n\n", end);
-      if (boundary > start + Math.min(350, size / 2)) end = boundary;
-    }
-    const window = content.slice(start, end), text = window.trim();
-    const textStart = start + window.length - window.trimStart().length;
-    const localHeading = text.match(/^#{1,6}\s+(.+)/m)?.[1] ?? heading;
-    const vocabulary = new Set(words(text).map(termForm)), headingWords = new Set(words(localHeading).map(termForm));
+  const spans = documentSpans(content, size);
+  for (const span of spans) {
+    const window = content.slice(span.start, span.end), text = window.trim();
+    const textStart = span.start + window.length - window.trimStart().length;
+    const heading = span.headingPath.at(-1) ?? url;
+    const vocabulary = new Set(words(text).map(termForm));
+    const headingWords = new Set(words(span.headingPath.join(" ")).map(termForm));
     const matches = terms.filter((term) => vocabulary.has(term));
     if (text && matches.length) {
-      const score = matches.length + terms.filter((term) => headingWords.has(term)).length * 2
+      // Require body evidence; headings provide context but cannot create a match alone.
+      const score = matches.length + terms.filter((term) => headingWords.has(term)).length
         + matches.length / Math.sqrt(Math.max(vocabulary.size, 1));
-      candidates.push({ text, heading: localHeading, startIndex: textStart, endIndex: textStart + text.length,
-        citationUrl: citationUrl(url, text), score, vocabulary });
+      candidates.push({ text, heading, headingPath: span.headingPath, kind: span.kind, truncated: span.truncated,
+        startIndex: textStart, endIndex: textStart + text.length, citationUrl: citationUrl(url, text), score, vocabulary });
     }
-    start = end === content.length ? end : Math.max(start + 1, end - overlap);
   }
 
   const selected: typeof candidates = [];
@@ -65,7 +65,7 @@ export function relevantPassages(content: string, query: string, url: string, li
     })) continue;
     const text = candidate.text.slice(0, remaining).trimEnd();
     if (!text) continue;
-    selected.push({ ...candidate, text, endIndex: candidate.startIndex + text.length, citationUrl: citationUrl(url, text) });
+    selected.push({ ...candidate, text, truncated: candidate.truncated || text.length < candidate.text.length, endIndex: candidate.startIndex + text.length, citationUrl: citationUrl(url, text) });
     remaining -= text.length;
   }
   return selected.map(({ score, vocabulary, ...passage }) => passage);
