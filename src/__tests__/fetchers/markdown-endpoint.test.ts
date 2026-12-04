@@ -83,3 +83,24 @@ describe("markdownEndpointFetcher", () => {
     expect(result).toBeNull();
   });
 });
+
+it('returns usable native Markdown without waiting for the optional variant and cancels its request', async () => {
+  let variantCancelled = false;
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    if (!String(input).endsWith('.md')) return mdResponse(MD);
+    return new Promise<Response>((_, reject) => {
+      init?.signal?.addEventListener('abort', () => { variantCancelled = true; reject(init.signal?.reason); }, { once: true });
+    });
+  });
+  const result = await markdownEndpointFetcher.fetch('https://example.com/fast');
+  expect(result?.content).toContain('# Guide');
+  expect(variantCancelled).toBe(true);
+}, 1000);
+
+it('waits for readable Markdown when an earlier native response is a challenge', async () => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) =>
+    mdResponse(String(input).endsWith('.md') ? MD : '# Just a moment\n\nEnable JavaScript and cookies to continue. ' + 'A challenge page. '.repeat(20)));
+  const result = await markdownEndpointFetcher.fetch('https://example.com/challenged');
+  expect(result?.content).toBe(MD.trim());
+  expect(result?.quality).toBeGreaterThanOrEqual(0.3);
+});

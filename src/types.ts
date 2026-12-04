@@ -9,6 +9,9 @@ export interface FetchResult {
   sourceKind?: "live" | "archive" | "metadata" | "image";
   retrievedAt?: string;
   verifiedAt?: string;
+  /** Last successful origin retrieval or conditional not-modified check. */
+  checkedAt?: string;
+  validation?: "retrieved" | "not_modified";
   canonicalUrl?: string;
   contentHash?: string;
   archivedAt?: string;
@@ -67,6 +70,8 @@ export interface SearchResponse {
   results: SearchResult[];
   source: string;
   timing: number;
+  status?: "ok" | "no_results";
+  attempts?: Array<{ source: string; status: "success" | "empty" | "unavailable" }>;
 }
 
 export interface SearchOptions {

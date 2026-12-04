@@ -11,6 +11,8 @@ interface BraveWebResult {
 
 interface BraveApiResponse {
   web?: { results: BraveWebResult[] };
+  error?: unknown;
+  type?: string;
 }
 
 export async function braveSearch(
@@ -33,7 +35,9 @@ export async function braveSearch(
     });
     if (!response.ok) return null;
     const data = (await response.json()) as BraveApiResponse;
+    if (data.error || data.type === "ErrorResponse") return null;
     const webResults = data.web?.results ?? [];
+    if (!Array.isArray(webResults)) return null;
 
     return {
       results: webResults.map((r) => ({

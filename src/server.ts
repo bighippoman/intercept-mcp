@@ -168,7 +168,9 @@ async function performFetchInner(
     }
 
     const cached = cache.get(normalizedUrl);
-    const cachedAge = cached?.result.retrievedAt ? (Date.now() - Date.parse(cached.result.retrievedAt)) / 1000 : Infinity;
+    const lastChecked = Math.max(...[cached?.result.retrievedAt, cached?.result.verifiedAt, cached?.result.checkedAt]
+      .filter((value): value is string => !!value).map(Date.parse));
+    const cachedAge = Number.isFinite(lastChecked) ? (Date.now() - lastChecked) / 1000 : Infinity;
     if (cached && cachedAge <= maxAgeSeconds && (allowArchive || cached.result.sourceKind !== "archive")) {
       const original = cached.result.source;
       return {
@@ -247,6 +249,7 @@ async function performFetchInner(
 const flights = new WeakMap<LRUCache, SingleFlight<FetchOutcome>>();
 
 function enrichResult(result: PipelineResult["result"], url: string): PipelineResult["result"] {
+  if (result.source === "none") return { ...result, completeness: "unavailable" };
   const sourceKind = result.sourceKind ?? (/^(wayback|arquivo|archive-ph|common-crawl)$/.test(result.source) ? "archive" : /^(og-meta|crossref|semantic-scholar|hackernews|reddit|arxiv)$/.test(result.source) ? "metadata" : "live");
   return {
     ...result, sourceKind,
@@ -278,7 +281,7 @@ function renderFetchText(pipelineResult: PipelineResult, maxLength: number, star
   const slice = sliceWithNotice(pipelineResult.result.content, maxLength, startIndex);
   const text = formatResult({
     ...pipelineResult,
-    result: { ...pipelineResult.result, content: slice.text, completeness: slice.returnedLength < slice.totalLength ? "partial" : pipelineResult.result.completeness },
+    result: { ...pipelineResult.result, content: slice.text, completeness: pipelineResult.result.completeness === "unavailable" ? "unavailable" : slice.returnedLength < slice.totalLength ? "partial" : pipelineResult.result.completeness },
   });
   return { text, slice };
 }
@@ -290,10 +293,12 @@ function fetchStructured(url: string, outcome: FetchOutcome, slice: ContentSlice
     source: result.source,
     quality: result.quality,
     timing: result.timing,
-    completeness: slice.returnedLength < slice.totalLength ? "partial" : result.completeness ?? "complete",
-    sourceKind: result.sourceKind ?? "live",
+    completeness: !outcome.ok ? "unavailable" : slice.returnedLength < slice.totalLength ? "partial" : result.completeness ?? "complete",
+    sourceKind: result.sourceKind ?? (outcome.ok ? "live" : undefined),
     retrievedAt: result.retrievedAt,
     verifiedAt: result.verifiedAt,
+    checkedAt: result.checkedAt,
+    validation: result.validation,
     canonicalUrl: result.canonicalUrl ?? url,
     contentHash: result.contentHash,
     archivedAt: result.archivedAt,
@@ -307,26 +312,46 @@ function fetchStructured(url: string, outcome: FetchOutcome, slice: ContentSlice
 }
 
 async function runSearch(query: string, count: number, options: SearchOptions & { site?: string } = {}): Promise<SearchResponse | null> {
+  const started = Date.now();
   const effectiveQuery = options.site ? `site:${options.site} ${query}` : query;
   const backendOptions: SearchOptions = { freshness: options.freshness, page: options.page };
-
-  let searchResult: SearchResponse | null = null;
-
+  const attempts: NonNullable<SearchResponse["attempts"]> = [];
+  const providers: Array<{ source: string; run: () => Promise<SearchResponse | null> }> = [];
   const braveKey = process.env.BRAVE_API_KEY;
-  if (braveKey) {
-    searchResult = await braveSearch(effectiveQuery, braveKey, count, backendOptions);
+  if (braveKey) providers.push({ source: "brave", run: () => braveSearch(effectiveQuery, braveKey, count, backendOptions) });
+  providers.push(
+    { source: "searxng", run: () => searxngSearch(effectiveQuery, process.env.SEARXNG_URL || "https://search.sapti.me", count, backendOptions) },
+    { source: "duckduckgo", run: () => duckduckgoSearch(effectiveQuery, count) },
+  );
+  let empty: SearchResponse | null = null;
+  for (const provider of providers) {
+    throwIfCancelled();
+    const response = await provider.run();
+    throwIfCancelled();
+    if (!response || !Array.isArray(response.results)) {
+      attempts.push({ source: provider.source, status: "unavailable" });
+      continue;
+    }
+    const seen = new Set<string>();
+    const results = response.results.filter((result) => {
+      if (typeof result?.url !== "string" || blockedUrlReason(result.url)) return false;
+      const key = normalizeUrl(result.url);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return typeof result.title === "string";
+    }).slice(0, count).map((result) => ({ ...result, snippet: typeof result.snippet === "string" ? result.snippet : "" }));
+    if (results.length) {
+      attempts.push({ source: provider.source, status: "success" });
+      return { ...response, results, status: "ok", attempts, timing: Date.now() - started };
+    }
+    // Invalid provider output is not evidence that the query has no matches.
+    if (response.results.length) attempts.push({ source: provider.source, status: "unavailable" });
+    else {
+      attempts.push({ source: provider.source, status: "empty" });
+      empty ??= { ...response, results: [], status: "no_results" };
+    }
   }
-
-  if (!searchResult) {
-    const searxngUrl = process.env.SEARXNG_URL || "https://search.sapti.me";
-    searchResult = await searxngSearch(effectiveQuery, searxngUrl, count, backendOptions);
-  }
-
-  if (!searchResult) {
-    searchResult = await duckduckgoSearch(effectiveQuery, count);
-  }
-
-  return searchResult;
+  return empty ? { ...empty, attempts, timing: Date.now() - started } : null;
 }
 
 const BROWSER_HEADERS = {
@@ -386,6 +411,8 @@ export function createServer(): McpServer {
     sourceKind: z.enum(["live", "archive", "metadata", "image"]).optional(),
     retrievedAt: z.string().optional(),
     verifiedAt: z.string().optional(),
+    checkedAt: z.string().optional(),
+    validation: z.enum(["retrieved", "not_modified"]).optional(),
     canonicalUrl: z.string().optional(),
     contentHash: z.string().optional(),
     archivedAt: z.string().optional(),
@@ -515,14 +542,7 @@ export function createServer(): McpServer {
       },
       outputSchema: {
         results: z.array(
-          z.object({
-            url: z.string(),
-            ok: z.boolean(),
-            source: z.string(),
-            quality: z.number(),
-            contentLength: z.number(),
-            truncated: z.boolean(),
-          })
+          z.object({ ...fetchOutputSchema, ok: z.boolean() })
         ),
       },
       annotations: {
@@ -541,7 +561,7 @@ export function createServer(): McpServer {
       );
 
       const sections: string[] = [];
-      const structured: Array<{ url: string; ok: boolean; source: string; quality: number; contentLength: number; truncated: boolean }> = [];
+      const structured: Array<ReturnType<typeof fetchStructured> & { ok: boolean }> = [];
 
       for (let i = 0; i < normalized.length; i++) {
         const url = normalized[i];
@@ -550,12 +570,8 @@ export function createServer(): McpServer {
 
         sections.push(`## ${url}\n\n${text}`);
         structured.push({
-          url,
+          ...fetchStructured(url, outcome, slice),
           ok: outcome.ok,
-          source: outcome.pipelineResult.result.source,
-          quality: outcome.pipelineResult.result.quality,
-          contentLength: slice.totalLength,
-          truncated: slice.truncated,
         });
       }
 
@@ -575,7 +591,7 @@ export function createServer(): McpServer {
     {
       title: "Research a query",
       description:
-        "Search the web and fetch the content of the top results in one call. Returns the full content of each result as markdown, ready to summarize or compare. Use this instead of separate search + fetch calls when researching a topic.",
+        "Search the web and retrieve source content in one call. Returns bounded Markdown or query-relevant verbatim passages with source evidence, completeness and archive dates. Use passagesOnly to focus the output and maxLength to limit source-text characters per result.",
       inputSchema: {
         passagesOnly: z.boolean().optional().describe("Return query-relevant verbatim passages instead of full documents"),
         timeoutMs: retrievalInputs.timeoutMs,
@@ -601,16 +617,13 @@ export function createServer(): McpServer {
       outputSchema: {
         query: z.string(),
         searchSource: z.string(),
+        searchStatus: z.enum(["ok", "no_results"]).optional(),
+        searchAttempts: z.array(z.object({ source: z.string(), status: z.enum(["success", "empty", "unavailable"]) })).optional(),
         results: z.array(
           z.object({
+            ...fetchOutputSchema,
             title: z.string(),
-            url: z.string(),
             fetched: z.boolean(),
-            source: z.string(),
-            quality: z.number(),
-            completeness: z.string().optional(),
-            retrievedAt: z.string().optional(),
-            contentHash: z.string().optional(),
             passages: z.array(z.object({text:z.string(),heading:z.string(),startIndex:z.number(),endIndex:z.number(),citationUrl:z.string()})).optional(),
           })
         ),
@@ -627,13 +640,19 @@ export function createServer(): McpServer {
       if (progressToken !== undefined) await extra.sendNotification({method:"notifications/progress",params:{progressToken,progress:0,total:count+1,message:"Finding sources"}});
       const searchResult = await runSearch(query, count, { site, freshness });
 
-      if (!searchResult || searchResult.results.length === 0) {
+      if (searchResult?.results.length === 0) {
+        return {
+          structuredContent: { query, searchSource: searchResult.source, searchStatus: "no_results", searchAttempts: searchResult.attempts, results: [] },
+          content: [{ type: "text" as const, text: `No search results were returned for "${query}" by the responding search providers.` }],
+        };
+      }
+      if (!searchResult) {
         return {
           isError: true,
           content: [
             {
               type: "text" as const,
-              text: "Research failed: no search results. All search backends unavailable or the query returned nothing. Optionally set BRAVE_API_KEY or SEARXNG_URL for more reliable search.",
+              text: "Research failed: all search backends were unavailable. Optionally set BRAVE_API_KEY or SEARXNG_URL for more reliable search.",
             },
           ],
         };
@@ -652,26 +671,30 @@ export function createServer(): McpServer {
         const r = top[i];
         const outcome = outcomes[i];
         const { text: fullText, slice } = renderFetchText(outcome.pipelineResult, perUrlLength, 0);
-        const passages = outcome.ok ? relevantPassages(outcome.pipelineResult.result.content,query,r.url) : [];
-        const text = passagesOnly && passages.length ? passages.map((p,j)=>`### Passage ${j+1}: ${p.heading}\n${p.citationUrl}\n\n${p.text}`).join("\n\n") : fullText;
+        const passages = outcome.ok ? relevantPassages(outcome.pipelineResult.result.content, query, r.url, 3, perUrlLength) : [];
+        const text = passagesOnly && outcome.ok
+          ? (passages.length ? passages.map((p,j)=>`### Passage ${j+1}: ${p.heading}\n${p.citationUrl}\n\n${p.text}`).join("\n\n") : "No query-relevant passages found in this source.")
+          : fullText;
+        const returnedLength = passagesOnly && outcome.ok ? passages.reduce((sum, p) => sum + p.text.length, 0) : slice.returnedLength;
+        const evidence = fetchStructured(r.url, outcome, slice);
 
         sections.push(`## ${i + 1}. ${r.title}\n${r.url}\n\n${text}`);
         structured.push({
+          ...evidence,
           title: r.title,
-          url: r.url,
           fetched: outcome.ok,
-          source: outcome.pipelineResult.result.source,
-          quality: outcome.pipelineResult.result.quality,
-          completeness: (passagesOnly && passages.length) || slice.returnedLength < slice.totalLength ? "partial" : outcome.pipelineResult.result.completeness,
-          retrievedAt: outcome.pipelineResult.result.retrievedAt,
-          contentHash: outcome.pipelineResult.result.contentHash,
+          returnedLength,
+          truncated: outcome.ok && returnedLength < slice.totalLength,
+          completeness: outcome.ok && returnedLength < slice.totalLength ? "partial" : evidence.completeness,
+          // Passage selection is not sequential pagination.
+          ...(passagesOnly ? { nextStartIndex: undefined } : {}),
           passages,
         });
       }
 
       if (progressToken !== undefined) await extra.sendNotification({method:"notifications/progress",params:{progressToken,progress:count+1,total:count+1,message:"Sources ready"}});
       return {
-        structuredContent: { query, searchSource: searchResult.source, results: structured },
+        structuredContent: { query, searchSource: searchResult.source, searchStatus: searchResult.status, searchAttempts: searchResult.attempts, results: structured },
         content: [{ type: "text" as const, text: sections.join("\n\n") }],
       };
     }).catch(error => ({isError:true,content:[{type:"text" as const,text:`Research stopped: ${error instanceof Error ? error.message : "cancelled"}`}]}))
@@ -714,6 +737,8 @@ export function createServer(): McpServer {
         ),
         source: z.string(),
         timing: z.number(),
+        status: z.enum(["ok", "no_results"]).optional(),
+        attempts: z.array(z.object({ source: z.string(), status: z.enum(["success", "empty", "unavailable"]) })).optional(),
       },
       annotations: {
         readOnlyHint: true,
@@ -742,6 +767,8 @@ export function createServer(): McpServer {
           results: searchResult.results,
           source: searchResult.source,
           timing: searchResult.timing,
+          status: searchResult.status,
+          attempts: searchResult.attempts,
         },
         content: [
           {

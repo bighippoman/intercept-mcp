@@ -1,6 +1,6 @@
 {
   "name": "intercept-mcp",
-  "version": "6.0.0",
+  "version": "6.1.0",
   "description": "MCP server with multi-tier fallback chain for fetching web content as clean markdown",
   "type": "module",
   "main": "build/index.js",
@@ -18,7 +18,8 @@
     "test:watch": "vitest",
     "prepublishOnly": "npm run check",
     "test:live": "vitest run src/__tests__/e2e.test.ts",
-    "check": "npm test && npm run build"
+    "check": "npm test && npm run build",
+    "benchmark": "node scripts/benchmark.mjs"
   },
   "keywords": [
     "mcp",

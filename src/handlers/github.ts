@@ -109,16 +109,40 @@ interface CommentData {
   body: string;
 }
 
-async function fetchComments(owner: string, repo: string, num: string): Promise<string[]> {
+interface CommentResult {
+  parts: string[];
+  completeness: "complete" | "partial";
+}
+
+async function fetchComments(owner: string, repo: string, num: string, expectedCount: number): Promise<CommentResult> {
+  const total = Number.isInteger(expectedCount) && expectedCount >= 0 ? expectedCount : null;
+  if (total === 0) return { parts: [], completeness: "complete" };
+
   const comments = await apiGet<CommentData[]>(`/repos/${owner}/${repo}/issues/${num}/comments?per_page=30`);
-  if (!comments || comments.length === 0) return [];
+  if (!Array.isArray(comments)) {
+    return {
+      parts: ["", "## Comments", "", "> Comments could not be retrieved. This response contains the description only; view the GitHub thread for the discussion."],
+      completeness: "partial",
+    };
+  }
+
+  const partial = total === null ? comments.length >= 30 : comments.length < total;
+  if (comments.length === 0 && !partial) return { parts: [], completeness: "complete" };
   const parts = ["", "## Comments", ""];
+  if (partial) {
+    parts.push(
+      total === null
+        ? `> Showing the first ${comments.length} comments only; more may be available. View the GitHub thread for the complete discussion.`
+        : `> Showing ${comments.length} of ${total} comments. This response is partial; view the GitHub thread for the remaining discussion.`,
+      "",
+    );
+  }
   for (const c of comments) {
     parts.push(`**@${c.user?.login ?? "ghost"}** (${c.created_at}):`);
     parts.push(c.body || "*(no text)*");
     parts.push("");
   }
-  return parts;
+  return { parts, completeness: partial ? "partial" : "complete" };
 }
 
 async function fetchIssue(owner: string, repo: string, num: string, start: number): Promise<HandlerResult | null> {
@@ -131,9 +155,10 @@ async function fetchIssue(owner: string, repo: string, num: string, start: numbe
   ];
   if (issue.labels.length) parts.push(`Labels: ${issue.labels.map((l) => l.name).join(", ")}`);
   parts.push("", issue.body || "*(no description)*");
-  parts.push(...(await fetchComments(owner, repo, num)));
+  const comments = await fetchComments(owner, repo, num, issue.comments);
+  parts.push(...comments.parts);
 
-  return { content: parts.join("\n"), source: "github", timing: Date.now() - start };
+  return { content: parts.join("\n"), source: "github", completeness: comments.completeness, timing: Date.now() - start };
 }
 
 async function fetchPull(owner: string, repo: string, num: string, start: number): Promise<HandlerResult | null> {
@@ -148,9 +173,10 @@ async function fetchPull(owner: string, repo: string, num: string, start: number
   ];
   if (pr.labels.length) parts.push(`Labels: ${pr.labels.map((l) => l.name).join(", ")}`);
   parts.push("", pr.body || "*(no description)*");
-  parts.push(...(await fetchComments(owner, repo, num)));
+  const comments = await fetchComments(owner, repo, num, pr.comments);
+  parts.push(...comments.parts);
 
-  return { content: parts.join("\n"), source: "github", timing: Date.now() - start };
+  return { content: parts.join("\n"), source: "github", completeness: comments.completeness, timing: Date.now() - start };
 }
 
 interface ReleaseData {

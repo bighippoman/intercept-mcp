@@ -5,3 +5,4 @@ build/
 *-test.mjs
 .env*
 .dev.vars
+benchmark-results.json

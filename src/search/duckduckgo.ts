@@ -20,6 +20,7 @@ export async function duckduckgoSearch(query:string,count:number):Promise<Search
         if(results.length>=count)break;
       }catch{}
     }
-    return results.length?{results,source:'duckduckgo',timing:Date.now()-start}:null;
+    const noResults = document.querySelector('.no-results, .no-results__message, .result--no-result');
+    return results.length || noResults ? {results,source:'duckduckgo',timing:Date.now()-start}:null;
   }catch{return null;}
 }

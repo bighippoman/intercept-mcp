@@ -2,7 +2,7 @@
 
 Give your AI the ability to read the web. One command, no API keys required.
 
-Without it, your AI hits a URL and gets a 403, a wall, or a wall of raw HTML. With intercept, it almost always gets the content — clean markdown, ready to use.
+Intercept turns public web pages into clean Markdown and reports where the content came from, when it was retrieved, and whether it is complete. Multiple retrieval paths help with blocked or JavaScript-heavy pages; unavailable content is reported as a failure.
 
 Handles tweets, YouTube videos (with transcripts when available), arXiv papers, PDFs, Wikipedia articles, and GitHub repos. If the first strategy fails, it tries up to 14 more before giving up.
 
@@ -66,6 +66,26 @@ Any client that supports stdio MCP servers can run `npx -y intercept-mcp`.
 
 No API keys needed for the `fetch` tool.
 
+### Check the installation
+
+```bash
+npx -y intercept-mcp doctor
+npx -y intercept-mcp doctor --offline --json
+```
+
+The doctor checks Node.js, configuration, an actual local MCP handshake and the five tool registrations. Online mode also probes public direct retrieval, hosted extraction, agentsweb dependency health and your configured search provider (or the DuckDuckGo fallback). It never prints credential values, submits private pages, or calls paid browser rendering. Network warnings describe the current sample; they do not mean every retrieval path is unavailable. Offline mode makes no network requests. Configuration or local MCP errors exit with code 1; provider warnings exit with code 0.
+
+Use [guided setup](https://agentsweb.org/integrations) for client-specific instructions. The website's connection check verifies the public API; `doctor` verifies the local package. Confirm the registered tools inside your MCP client to check its own configuration.
+
+### New in 6.1
+
+- Native Markdown returns the first qualifying response and cancels the slower probe.
+- Search tries the next configured provider after an empty or degraded response, recording each attempt.
+- Fetch, batch and research results expose the same source evidence, including conditional validation timestamps.
+- Query passages are compact, retain exact source offsets, and respect the requested character budget.
+- GitHub issues with omitted or unavailable comments are explicitly partial.
+- [Watched collections](https://agentsweb.org/watch) track public pages, show added and removed text, and produce cited briefings without an account.
+
 ## How it works
 
 URLs are processed in four stages:
@@ -92,7 +112,7 @@ The GitHub API endpoints work unauthenticated (60 requests/hour). Set `GITHUB_TO
 
 After specialized handlers, public requests check [agentsweb.org](https://agentsweb.org) for a complete result within the requested freshness window. Partial, stale, mismatched, and blocked responses are rejected. Cache latency depends on the network and storage location.
 
-Complete public live retrievals can contribute refresh hints. agentsweb verifies a page through its own retrieval pipeline before publishing it. Confirmations do not reset retrieval time. Authenticated, signed, and GitHub-token requests never use the public cache.
+Complete public live retrievals can contribute refresh hints. agentsweb verifies a page through its own retrieval pipeline before publishing it. Confirmations do not reset retrieval time. An origin HTTP 304 updates `checkedAt` with `validation: "not_modified"` while preserving `retrievedAt` and `verifiedAt`; that successful check counts toward cache freshness. Authenticated, signed, and GitHub-token requests never use the public cache.
 
 Opt out entirely with `INTERCEPT_SHARED_CACHE=false`, or use read-only mode (consume but never contribute) with `INTERCEPT_CACHE_READ_ONLY=true`.
 
@@ -103,6 +123,9 @@ agentsweb.org also exposes standalone endpoints for direct use:
 - **`/web?q=`** — search the web
 - **`/research?q=`** — search + fetch + cache in one call
 - **`/fetch?url=`** — fetch on demand, auto-cached
+- **`/ask?q=`** — search the existing public cache with natural questions and compact, diverse passages
+- **`/collections`** — create and manage authenticated watched-source collections
+- **`/health`**, **`/status-data`** — actual dependency checks and recorded operational metrics
 
 See [agentsweb.org/docs](https://agentsweb.org/docs) for full API documentation.
 
@@ -140,7 +163,7 @@ Fetch a URL and return its content as clean markdown.
 - `maxAgeSeconds` — Maximum cache age (default 3600; 0 forces retrieval)
 - `allowArchive` — Permit labeled historical fallbacks (disabled by `noCache` unless explicitly enabled)
 
-Long pages are truncated at `maxLength` with a notice telling the agent which `startIndex` continues the content. Structured output reports `source`, `quality`, `contentLength`, `truncated`, `nextStartIndex`, and `cacheAgeSeconds` so agents can branch on them programmatically. It also reports completeness, sourceKind, retrievedAt, verifiedAt when available, canonicalUrl, contentHash, and title. Research includes verbatim relevant passages with offsets and citation URLs; set passagesOnly to return those excerpts instead of full documents.
+Long pages are truncated at `maxLength` with a notice telling the agent which `startIndex` continues the content. Structured output reports `source`, `quality`, `contentLength`, `truncated`, `nextStartIndex`, and `cacheAgeSeconds` so agents can branch on them programmatically. It also reports `completeness`, `sourceKind`, `retrievedAt`, `verifiedAt`, `checkedAt`, `validation` when available, `canonicalUrl`, `contentHash`, and `title`. Batch and research use the same evidence fields. Historical sources also expose `archivedAt` when known. Research includes verbatim relevant passages with offsets and citation URLs; set `passagesOnly` to return those excerpts instead of full documents.
 
 Direct image URLs (`.png`, `.jpg`, `.gif`, `.webp`, up to 5 MB) are returned as an MCP **image block** instead of text, so the agent's own vision model can read charts, diagrams, screenshots, and scanned documents. The structured output reports `source: "image"`, `mimeType`, and `bytes`.
 
@@ -161,6 +184,10 @@ Search the web and fetch the top results in one call — replaces a search follo
 - `maxLength` (number, optional, default 20000) — Per-result character budget
 - `site` (string, optional) — Restrict to a domain
 - `freshness` (string, optional) — `day`, `week`, `month`, or `year`
+- `passagesOnly` (boolean, optional) — Return query-relevant excerpts instead of full documents; `maxLength` caps source-text characters per result, excluding labels and citation links
+- `timeoutMs` (number, optional) — Overall search and retrieval deadline, default 35000
+
+Passage offsets refer to the full retrieved Markdown, not the formatted tool response. Selected passages are nonsequential, so passage-only results do not provide a `nextStartIndex`.
 
 ### `search`
 
@@ -172,7 +199,19 @@ Search the web and return results.
 - `freshness` (string, optional) — `day`, `week`, `month`, or `year`
 - `page` (number, optional, 1-10) — Results page for pagination
 
-Uses Brave Search API if `BRAVE_API_KEY` is set, then SearXNG if `SEARXNG_URL` is set, then DuckDuckGo as an unreliable last resort. `freshness` and `page` are ignored by the DuckDuckGo fallback.
+Uses Brave Search API if `BRAVE_API_KEY` is set, then SearXNG (`SEARXNG_URL`, or a public default instance), then DuckDuckGo as an unreliable last resort. Public search services can rate-limit or reject requests; configure your own SearXNG instance or Brave key for dependable operation. `freshness` and `page` are ignored by the DuckDuckGo fallback.
+
+An empty response tries the next provider. Structured output records `status` (`ok` or `no_results`) and `attempts` with `success`, `empty`, or `unavailable` for each attempted provider. A provider outage is not silently presented as a successful search with no matches. Research exposes the corresponding `searchStatus` and `searchAttempts`.
+
+## Verification and live benchmarks
+
+```bash
+npm ci
+npm run check
+npm run benchmark
+```
+
+Deterministic tests run on pull requests. The separate [daily public benchmark](https://github.com/bighippoman/intercept-mcp/actions/workflows/benchmark.yml) exercises four public documentation/metadata fixtures through the real stdio MCP server, checking expected content, evidence, output bounds and elapsed time. Missing results fail the sample rather than silently passing. Each run retains a JSON report for 30 days. This small sample measures those URLs at that time; it is not a universal retrieval success rate. `npm run test:live` retains the broader provider-specific exploratory suite.
 
 ### `extract`
 
