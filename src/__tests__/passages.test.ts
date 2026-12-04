@@ -40,3 +40,18 @@ it('does not return repeated copies of the same relevant paragraph', () => {
  const result=relevantPassages(content,'AI research evidence','https://example.org/guide');
  expect(result).toHaveLength(1);
 });
+
+it('retains fenced examples and table headers with their full heading paths', () => {
+ const content='# Client manual\n\n## Requests\n\n### Retry configuration\n\n```js\nconst retry = { attempts: 3, backoff: 200 };\nconsole.log(retry);\n```\n\n## Plan limits\n\n| Plan | Requests per minute |\n| --- | --- |\n| Starter | 60 |\n| Team | 600 |\n';
+ const code=relevantPassages(content,'retry configuration attempts','https://example.org/manual',1,800)[0];
+ expect(code.kind).toBe('code');expect(code.headingPath).toEqual(['Client manual','Requests','Retry configuration']);expect(code.text).toContain('```js');expect(code.text).toContain('console.log(retry);\n```');expect(code.truncated).toBe(false);
+ const table=relevantPassages(content,'Team requests minute','https://example.org/manual',1,800)[0];
+ expect(table.kind).toBe('table');expect(table.text).toContain('| Plan | Requests per minute |');expect(table.text).toContain('| Team | 600 |');
+ for(const passage of [code,table])expect(content.slice(passage.startIndex,passage.endIndex)).toBe(passage.text);
+});
+
+it('labels a structural block cut by a small caller budget', () => {
+ const content='# API\n\n```js\n'+Array.from({length:30},(_,i)=>`retry(${i});`).join('\n')+'\n```';
+ const result=relevantPassages(content,'retry','https://example.org/',1,100);
+ expect(result[0].text.length).toBeLessThanOrEqual(100);expect(result[0].truncated).toBe(true);expect(result[0].kind).toBe('code');
+});

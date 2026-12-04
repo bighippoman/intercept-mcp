@@ -3,6 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { fetchWithTimeout } from "./fetch-with-timeout.js";
 import { withRequestDeadline } from "./request-context.js";
+import { workspaceCredentials } from "./workspace-client.js";
 
 const require = createRequire(import.meta.url);
 const { version } = require("../package.json") as { version: string };
@@ -34,6 +35,12 @@ export function configurationChecks(env: NodeJS.ProcessEnv): DoctorCheck[] {
       checks.push({ name: "Private authentication", status: "fail", message: "INTERCEPT_AUTH must be a JSON object mapping domains to string header values. Correct it before starting Intercept." });
     }
   } else checks.push({ name: "Private authentication", status: "pass", message: "No per-domain credentials configured. Public retrieval is available." });
+  try {
+    const configured = workspaceCredentials(env.INTERCEPT_WORKSPACES);
+    checks.push({ name: "Research workspaces", status: "pass", message: configured.size ? `${configured.size} project key(s) configured. IDs and keys are hidden; private projects are not contacted by doctor.` : "No project keys configured. New projects can be created; configure keys locally to reopen existing projects." });
+  } catch {
+    checks.push({ name: "Research workspaces", status: "fail", message: "INTERCEPT_WORKSPACES must be a JSON object mapping project UUIDs to 64-character hexadecimal access keys. No values are displayed." });
+  }
   for (const name of ["SEARXNG_URL", "FLARESOLVERR_URL", "WEB_UNLOCKER_URL"]) {
     if (!env[name]) continue;
     try {
@@ -58,9 +65,9 @@ async function mcpCheck(): Promise<DoctorCheck> {
     await client.connect(clientTransport);
     const listed = await client.listTools();
     const names = new Set(listed.tools.map(t => t.name));
-    const expected = ["fetch", "fetch_batch", "research", "search", "extract"];
+    const expected = ["fetch", "fetch_batch", "research", "search", "extract", "research_workspace"];
     if (expected.some(name => !names.has(name))) throw new Error();
-    return { name: "Local MCP connection", status: "pass", message: "Protocol handshake succeeded and all five tools are available. This checks the package; use your MCP client's tool list to confirm that client's configuration." };
+    return { name: "Local MCP connection", status: "pass", message: "Protocol handshake succeeded and all six tools are available. This checks the package; use your MCP client's tool list to confirm that client's configuration." };
   } catch {
     return { name: "Local MCP connection", status: "fail", message: "The local MCP handshake failed. Reinstall the package and check the Node.js version." };
   } finally { await client.close().catch(() => {}); await server.close().catch(() => {}); }

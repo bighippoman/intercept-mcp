@@ -44,7 +44,13 @@ export interface PipelineOptions {
   maxTier?: number;
   qualityThreshold?: number;
   allowArchive?: boolean;
+  /** Fallback strategy invocations, not individual HTTP requests. */
+  maxProviderAttempts?: number;
+  providerBudget?: ProviderBudget;
 }
+
+/** A mutable allowance shared by every URL in one tool call. */
+export interface ProviderBudget { remaining: number; limit: number; }
 
 export interface HandlerResult {
   content: string;
