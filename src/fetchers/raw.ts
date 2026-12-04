@@ -1,6 +1,5 @@
 import { fetchWithTimeout } from "../fetch-with-timeout.js";
-import { htmlToMarkdown } from "../html.js";
-import { scoreContent } from "../quality.js";
+import { readDirectResponse } from "../direct-response.js";
 import type { Fetcher, FetchResult } from "../types.js";
 
 const USER_AGENTS = [
@@ -32,10 +31,8 @@ export const rawFetcher: Fetcher = {
         },
         redirect: "follow",
       });
-      if (!response.ok) return null;
-      const html = await response.text();
-      const content = htmlToMarkdown(html);
-      return { content, source: "raw", quality: scoreContent(content), timing: Date.now() - start };
+      const result = await readDirectResponse(response, url);
+      return result ? { ...result, timing: Date.now() - start } : null;
     } catch { return null; }
   },
 };

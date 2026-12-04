@@ -11,6 +11,8 @@ const fixtures = [
   { name: 'React state reference', url: 'https://react.dev/reference/react/useState', terms: ['useState', 'state'], min: 1000 },
   { name: 'Python control flow', url: 'https://docs.python.org/3/tutorial/controlflow.html', terms: ['for', 'range'], min: 1000 },
   { name: 'MDN Array.map', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map', terms: ['map', 'array'], min: 1000 },
+  { name: 'Public repository JSON', url: 'https://api.github.com/repos/bighippoman/intercept-mcp', terms: ['intercept-mcp'], min: 100, jsonRepo: 'bighippoman/intercept-mcp' },
+  { name: 'Short text-layer PDF', url: 'https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf', terms: ['Dummy PDF file'], min: 10 },
   { name: 'arXiv paper metadata', url: 'https://arxiv.org/abs/1706.03762', terms: ['Attention', 'Transformer'], min: 250, partial: true },
 ];
 // Standard proxy variables can contain credentials and route requests through paid services.
@@ -34,6 +36,10 @@ try {
         honestCompleteness: fixture.partial ? data.completeness === 'partial' : ['complete', 'partial'].includes(data.completeness),
         bounded: data.returnedLength <= 30000 && (data.contentLength <= data.returnedLength || data.truncated === true),
       };
+      if (fixture.jsonRepo) {
+        try { assertions.parseableDocument = JSON.parse(result.content[0].text).full_name === fixture.jsonRepo; }
+        catch { assertions.parseableDocument = false; }
+      }
       checks.push({ name: fixture.name, url: fixture.url, status: Object.values(assertions).every(Boolean) ? 'pass' : 'fail', latency_ms: Date.now() - start, source: data.source, source_kind: data.sourceKind, completeness: data.completeness, returned_characters: data.returnedLength, assertions });
     } catch {
       checks.push({ name: fixture.name, url: fixture.url, status: 'unavailable', latency_ms: Date.now() - start, reason: 'MCP retrieval failed or exceeded its deadline' });
@@ -43,7 +49,7 @@ try {
   checks.push({ name: 'MCP connection', status: 'fail', reason: 'Could not initialize the installed server' });
 } finally { await client.close().catch(() => {}); await transport.close().catch(() => {}); }
 const passed = checks.filter(c => c.status === 'pass').length;
-const report = { checked_at: new Date().toISOString(), sample: 'Four public documentation/metadata fixtures; no paid providers or credentials', passed, total: checks.length, checks };
+const report = { checked_at: new Date().toISOString(), sample: 'Public documentation, metadata, JSON and short PDF fixtures; no paid providers or credentials', passed, total: checks.length, checks };
 await mkdir(dirname(output), { recursive: true });
 await writeFile(output, JSON.stringify(report, null, 2) + '\n');
 const summary = `## Public retrieval benchmark\n\n${passed}/${checks.length} checks passed. This is a dated sample, not an uptime or universal coverage claim.\n\n| Fixture | Result | Latency |\n|---|---|---|\n${checks.map(c => `| ${c.name} | ${c.status} | ${c.latency_ms ?? 0} ms |`).join('\n')}\n`;

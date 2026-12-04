@@ -11,7 +11,7 @@ describe("rawFetcher", () => {
 
   it("fetches with browser-like headers", async () => {
     const html = "<html><body><p>" + "Real article content. ".repeat(20) + "</p></body></html>";
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(html, { status: 200 }));
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(html, { status: 200, headers: { "content-type": "text/html" } }));
     const result = await rawFetcher.fetch("https://example.com/article");
     const callArgs = vi.mocked(globalThis.fetch).mock.calls[0];
     const headers = new Headers(callArgs[1]?.headers);
@@ -24,7 +24,7 @@ describe("rawFetcher", () => {
 
   it("extracts text from HTML response", async () => {
     const html = "<html><body><p>" + "This is article text. ".repeat(20) + "</p></body></html>";
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(html, { status: 200 }));
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(html, { status: 200, headers: { "content-type": "text/html" } }));
     const result = await rawFetcher.fetch("https://example.com/article");
     expect(result).not.toBeNull();
     expect(result!.content).toContain("This is article text.");

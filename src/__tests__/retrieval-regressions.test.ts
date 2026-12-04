@@ -49,7 +49,7 @@ describe('retrieval contracts', () => {
   it('unavailable pages and unreadable PDFs are failures', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('unavailable', { status: 404 }));
     expect((await performFetch(cache(), url)).ok).toBe(false);
-    vi.mocked(globalThis.fetch).mockImplementation(async () => new Response('invalid PDF'));
+    vi.mocked(globalThis.fetch).mockImplementation(async () => new Response('invalid PDF', { headers: { 'content-type': 'application/pdf' } }));
     expect((await performFetch(cache(), url + '.pdf')).ok).toBe(false);
   });
 
@@ -90,13 +90,17 @@ describe('download lifecycle', () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
-  it('strips custom secrets on cross-origin redirects', async () => {
+  it('keeps cross-origin redirects anonymous, including when the other host has its own credentials', async () => {
+    vi.stubEnv('INTERCEPT_AUTH', JSON.stringify({ 'other.example.org': { Cookie: 'test-cookie' } }));
+    __resetAuthForTests();
     const spy = vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(new Response(null, { status: 302, headers: { Location: 'https://other.example.org/' } }))
       .mockResolvedValueOnce(new Response('public response'));
     const response = await fetchWithTimeout(url, { headers: { 'X-Private-Key': 'dummy' } });
     await response.text();
-    expect(new Headers(spy.mock.calls[1][1]?.headers).get('X-Private-Key')).toBeNull();
+    const redirectedHeaders = new Headers(spy.mock.calls[1][1]?.headers);
+    expect(redirectedHeaders.get('X-Private-Key')).toBeNull();
+    expect(redirectedHeaders.get('Cookie')).toBeNull();
   });
 
   it('refuses a redirect to an internal target', async () => {

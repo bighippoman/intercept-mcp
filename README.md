@@ -77,7 +77,14 @@ The doctor checks Node.js, configuration, an actual local MCP handshake and the 
 
 Use [guided setup](https://agentsweb.org/integrations) for client-specific instructions. The website's connection check verifies the public API; `doctor` verifies the local package. Confirm the registered tools inside your MCP client to check its own configuration.
 
-### New in 6.2
+### New in 6.3
+
+- Direct retrieval preserves native JSON, CSV and plain text. The first text block of a native `fetch` response contains the data. Pagination notes and diagnostics are returned separately.
+- PDFs are identified by their response type or signature, including extensionless URLs. Short text-layer documents can be read. Blank, corrupt or image-only PDFs report unavailable. Mixed text/scanned documents are marked partial. PDF extraction uses existing text layers, without OCR.
+- `fetch` accepts `expectedText` when an agent needs to confirm a rendered record is present. The check runs on the full document before pagination. An unfulfilled check returns an error and leaves previously cached content available.
+- `research` returns completed sources and their evidence when its overall time budget expires. Inspect overall and per-source status to decide which sources to retry.
+
+### Research workspaces in 6.2
 
 - A persistent [research workspace](https://agentsweb.org/workspace) connects questions, editable plans, comparison matrices, exact evidence and reviewed updates across the browser and MCP.
 - `research_workspace` retrieves saved project requirements, private notes and source preferences. Research runs have source, time and model-token caps, and can pause or resume.
@@ -153,9 +160,10 @@ Results are cached in-memory with TTL (60 min for successes, 5 min for failures)
 
 ### `fetch`
 
-Fetch a URL and return its content as clean markdown.
+Fetch a URL and return readable Markdown or literal native data.
 
 - `url` (string, required) — URL to fetch
+- `expectedText` (optional, 1–256 characters) — Require this phrase in the full retrieved body before pagination. Matching ignores case and whitespace differences. New fallback retrieval uses direct or hosted live sources through tier 2. A phrase match establishes the presence of text. Inspect timestamps and use `noCache` or `maxAgeSeconds` when recency matters.
 - `maxTier` (number, optional, 1-5) — Stop at this tier for speed-sensitive cases
 - `maxLength` (number, optional, default 50000) — Maximum characters to return
 - `startIndex` (number, optional, default 0) — Character offset for paginating long content
@@ -166,6 +174,8 @@ Fetch a URL and return its content as clean markdown.
 - `maxProviderAttempts` (integer, optional, 1–100) — Maximum fallback strategy invocations, shared across every URL in this tool call. Handlers and cache reads are separate; one strategy may make several HTTP requests. Omit for the full fallback chain.
 
 Long pages are truncated at `maxLength` with a notice telling the agent which `startIndex` continues the content. Structured output reports `source`, `quality`, `contentLength`, `truncated`, `nextStartIndex`, and `cacheAgeSeconds` so agents can branch on them programmatically. It also reports `completeness`, `sourceKind`, `retrievedAt`, `verifiedAt`, `checkedAt`, `validation` when available, `canonicalUrl`, `contentHash`, and `title`. Batch and research use the same evidence fields. Historical sources also expose `archivedAt` when known. Research includes verbatim relevant passages with offsets and citation URLs; set `passagesOnly` to return those excerpts instead of full documents.
+
+Native responses report `mediaType`. JSON can be parsed directly from the first text block when the full document fits the response budget. Collect and join the indicated character windows before parsing a paginated JSON document. Batch and research wrap source content with labels and citations.
 
 Direct image URLs (`.png`, `.jpg`, `.gif`, `.webp`, up to 5 MB) are returned as an MCP **image block** instead of text, so the agent's own vision model can read charts, diagrams, screenshots, and scanned documents. The structured output reports `source: "image"`, `mimeType`, and `bytes`.
 
@@ -191,6 +201,8 @@ Search the web and fetch the top results in one call — replaces a search follo
 - `maxProviderAttempts` — Shared fallback strategy budget across the fetched results
 
 Passages include `headingPath`, `kind` (`paragraph`, `code`, `table`, or `list`) and `truncated` structure metadata. Code and tables are preserved as units when they fit; clipped content is explicitly labeled. Passage offsets refer to the full retrieved Markdown, not the formatted tool response. Selected passages are nonsequential, so passage-only results do not provide a `nextStartIndex`.
+
+Overall `status` is `ok` when every selected source was retrieved, `partial` when some succeeded, `failed` when none succeeded or source discovery failed, `no_results` when responding search providers found no results, or `cancelled` for caller cancellation. Each source has `status: "ok" | "failed" | "timed_out" | "cancelled"`. Inspect its separate `completeness` field for extraction limits. `stopReason` is `deadline` or `cancelled` when applicable. A deadline preserves completed sources in their original order. Retry unfinished URLs individually with `fetch`. Total failure and cancellation set `isError: true`. MCP clients may reject a cancelled request instead of delivering its final payload. Cancellation stops unfinished work while allowing another active caller to finish a shared source request.
 
 ### `search`
 
@@ -248,7 +260,7 @@ npm run evaluate
 
 Deterministic tests and the offline retrieval evaluation run on pull requests. The evaluation uses 26 hand-authored questions across eight synthetic topics, with development and held-out topic groups, equal 900-character budgets and an independent fixed-window lexical baseline. It checks evidence recall, exact offsets, output limits, code/table preservation and bounded routing. The generated report records its dataset hash and limitations. It does not measure global search, model answer accuracy or general live-web success.
 
-The separate [daily public benchmark](https://github.com/bighippoman/intercept-mcp/actions/workflows/benchmark.yml) exercises four public documentation/metadata fixtures through the real stdio MCP server, checking expected content, evidence, output bounds and elapsed time. Missing results fail the sample rather than silently passing. Each run retains a JSON report for 30 days. This small sample measures those URLs at that time; it is not a universal retrieval success rate. `npm run test:live` retains the broader provider-specific exploratory suite.
+The separate [daily public benchmark](https://github.com/bighippoman/intercept-mcp/actions/workflows/benchmark.yml) exercises six public fixtures covering HTML, metadata, parseable repository JSON and a short PDF through the real stdio MCP server, checking expected content, evidence, output bounds and elapsed time. Missing results fail the sample rather than silently passing. Each run retains a JSON report for 30 days. This small sample measures those URLs at that time; it is not a universal retrieval success rate. `npm run test:live` retains the broader provider-specific exploratory suite.
 
 ### `extract`
 

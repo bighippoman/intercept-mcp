@@ -1,5 +1,6 @@
 import { fetchWithTimeout } from "../fetch-with-timeout.js";
 import { scoreContent } from "../quality.js";
+import { readDirectResponse } from "../direct-response.js";
 import type { Fetcher, FetchResult } from "../types.js";
 
 /**
@@ -48,13 +49,19 @@ function mdVariant(rawUrl: string): string | null {
   }
 }
 
-async function tryFetch(target: string, headers: Record<string, string>, signal: AbortSignal): Promise<string | null> {
+async function tryFetch(target: string, headers: Record<string, string>, signal: AbortSignal): Promise<FetchResult | null> {
   try {
     const response = await fetchWithTimeout(target, { headers, signal }, 8_000);
     if (!response.ok) return null;
     const contentType = response.headers.get("content-type") ?? "";
-    const text = await response.text();
-    return isUsableMarkdown(text, contentType) ? text : null;
+    if (contentType && !/^text\/(?:plain|(?:x-)?markdown)(?:;|$)/i.test(contentType)) {
+      await response.body?.cancel();
+      return null;
+    }
+    const parsed = await readDirectResponse(response, target);
+    if (!parsed || !isUsableMarkdown(parsed.content, contentType)) return null;
+    const content = parsed.mediaType === "text/plain" ? parsed.content : parsed.content.trim();
+    return { ...parsed, content, quality: Math.min(parsed.quality, scoreContent(content.trim())), timing: 0 };
   } catch {
     return null;
   }
@@ -69,17 +76,16 @@ export const markdownEndpointFetcher: Fetcher = {
     const cancel = new AbortController();
     const variant = mdVariant(url);
     const targets = variant ? [url, variant] : [url];
-    const weak: Array<{ content: string; quality: number }> = [];
+    const weak: FetchResult[] = [];
     try {
       const attempts = targets.map(async (target) => {
-        const markdown = await tryFetch(target, { Accept: ACCEPT }, cancel.signal);
-        if (!markdown) throw new Error("No Markdown response");
-        const content = markdown.trim(), quality = scoreContent(content);
-        if (quality < 0.3) {
-          weak.push({ content, quality });
+        const result = await tryFetch(target, { Accept: ACCEPT }, cancel.signal);
+        if (!result) throw new Error("No Markdown response");
+        if (result.quality < 0.3) {
+          weak.push(result);
           throw new Error("Insufficient Markdown quality");
         }
-        return { content, quality };
+        return result;
       });
       // A successful origin must not wait for a slow optional .md probe.
       const result = await Promise.any(attempts).catch(() => weak.sort((a, b) => b.quality - a.quality)[0]);

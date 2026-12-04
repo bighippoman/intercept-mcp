@@ -114,9 +114,11 @@ async function timedFetch(url: string, init: FetchInit, ms: number): Promise<Res
   const signal = AbortSignal.any(signals);
   signal.throwIfAborted();
   let target = url;
+  let attachOriginCredentials = true;
   let headers = new Headers(init.headers);
   for (let redirects = 0; redirects <= 8; redirects++) {
-    const response = await fetch(target, { ...withAuth(target, { ...init, headers }), signal, redirect: "manual" } as RequestInit);
+    const options = attachOriginCredentials ? withAuth(target, { ...init, headers }) : { ...init, headers };
+    const response = await fetch(target, { ...options, signal, redirect: "manual" } as RequestInit);
     if (response.status >= 300 && response.status < 400 && response.headers.has("location") && init.redirect !== "manual") {
       await response.body?.cancel();
       if (init.redirect === "error") throw new Error("Redirects are disabled for this request");
@@ -125,6 +127,7 @@ async function timedFetch(url: string, init: FetchInit, ms: number): Promise<Res
       const blocked = blockedUrlReason(next);
       if (blocked) throw new Error(`Redirect refused: ${blocked}`);
       if (new URL(next).origin !== new URL(target).origin) {
+        attachOriginCredentials = false;
         const safe = new Headers();
         for (const name of ["accept", "accept-language", "user-agent"]) {
           const value = headers.get(name);

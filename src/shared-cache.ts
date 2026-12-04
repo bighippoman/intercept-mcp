@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { scoreContent } from "./quality.js";
 import { normalizeUrl } from "./normalize.js";
+import { nativeTextQuality } from "./direct-response.js";
+import { blockedUrlReason } from "./url-guard.js";
 
 const CACHE_URL = "https://agentsweb.org";
 const TIMEOUT = 2_500;
@@ -56,6 +58,8 @@ interface SharedCacheResponse {
   content_hash?: string;
   archived_at?: string;
   title?: string;
+  content_type?: string;
+  final_url?: string;
 }
 
 function isIndirectCacheSource(source: string): boolean {
@@ -78,7 +82,7 @@ export async function sharedCacheRead(url: string, options: { maxAgeSeconds?: nu
     if (!response.ok) return null;
 
     const data = (await response.json()) as SharedCacheResponse;
-    if (typeof data.markdown !== "string" || data.markdown.length < 200 || data.markdown.length > 5_000_000) return null;
+    if (typeof data.markdown !== "string" || !data.markdown.trim() || data.markdown.length > 5_000_000) return null;
     if (typeof data.source !== "string" || typeof data.url !== "string" || normalizeUrl(data.url) !== normalizeUrl(url)) return null;
     if (data.truncated || (data.completeness && data.completeness !== "complete")) return null;
     const actualHash = createHash('sha256').update(data.markdown).digest('hex');
@@ -90,8 +94,30 @@ export async function sharedCacheRead(url: string, options: { maxAgeSeconds?: nu
     const archive = data.source_kind === "archive" || /wayback|arquivo|archive-ph|common-crawl/.test(data.source);
     if (archive && options.allowArchive === false) return null;
     if (isIndirectCacheSource(data.source)) return null;
-    const quality = scoreContent(data.markdown);
+    const mediaType = typeof data.content_type === "string" ? data.content_type.split(";", 1)[0].trim().toLowerCase() : undefined;
+    const native = mediaType && !/^(?:text\/(?:html|(?:x-)?markdown)|application\/xhtml\+xml)$/.test(mediaType);
+    let quality: number;
+    if (native) {
+      // A contributor's arbitrary MIME label cannot waive the cache's normal
+      // quality floor. Native representations require confirmed live origin
+      // retrieval plus an exact representation hash, including short bodies.
+      if (archive || data.source !== "origin" || data.source_kind !== "live" || data.completeness !== "complete" ||
+          typeof data.verified_at !== "string" || data.content_hash !== actualHash) return null;
+      const nativeQuality = nativeTextQuality(data.markdown, mediaType);
+      if (nativeQuality === null) return null;
+      quality = nativeQuality;
+    } else {
+      if (data.markdown.length < 200) return null;
+      quality = scoreContent(data.markdown);
+    }
     if (quality < 0.3) return null;
+    let canonicalUrl = data.url;
+    if (data.final_url !== undefined) {
+      if (typeof data.final_url !== "string" || blockedUrlReason(data.final_url)) return null;
+      const final = new URL(data.final_url);
+      if (final.username || final.password) return null;
+      canonicalUrl = data.final_url;
+    }
 
     return {
       content: data.markdown,
@@ -105,7 +131,8 @@ export async function sharedCacheRead(url: string, options: { maxAgeSeconds?: nu
       verifiedAt: typeof data.verified_at === "string" ? data.verified_at : undefined,
       checkedAt: typeof data.checked_at === "string" ? data.checked_at : undefined,
       validation: data.validation === "retrieved" || data.validation === "not_modified" ? data.validation : undefined,
-      canonicalUrl: data.url,
+      canonicalUrl,
+      mediaType,
       contentHash: actualHash,
       archivedAt: typeof data.archived_at === "string" ? data.archived_at : undefined,
       title: typeof data.title === "string" ? data.title : undefined,

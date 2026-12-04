@@ -16,6 +16,8 @@ export interface FetchResult {
   contentHash?: string;
   archivedAt?: string;
   title?: string;
+  /** Actual response media type, without charset parameters. */
+  mediaType?: string;
 }
 
 export interface Fetcher {
@@ -40,6 +42,7 @@ export interface AttemptRecord {
 }
 
 export interface PipelineOptions {
+  expectedText?: string;
   health?: import("./provider-health.js").ProviderHealth;
   maxTier?: number;
   qualityThreshold?: number;
@@ -58,6 +61,8 @@ export interface HandlerResult {
   timing: number;
   completeness?: "complete" | "partial" | "unavailable";
   sourceKind?: "live" | "archive" | "metadata" | "image";
+  mediaType?: string;
+  canonicalUrl?: string;
 }
 
 export interface Handler {
