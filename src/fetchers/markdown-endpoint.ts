@@ -48,9 +48,9 @@ function mdVariant(rawUrl: string): string | null {
   }
 }
 
-async function tryFetch(target: string, headers: Record<string, string>): Promise<string | null> {
+async function tryFetch(target: string, headers: Record<string, string>, signal: AbortSignal): Promise<string | null> {
   try {
-    const response = await fetchWithTimeout(target, { headers }, 8_000);
+    const response = await fetchWithTimeout(target, { headers, signal }, 8_000);
     if (!response.ok) return null;
     const contentType = response.headers.get("content-type") ?? "";
     const text = await response.text();
@@ -66,22 +66,26 @@ export const markdownEndpointFetcher: Fetcher = {
   async fetch(url: string): Promise<FetchResult | null> {
     const start = Date.now();
 
+    const cancel = new AbortController();
     const variant = mdVariant(url);
-    const attempts: Array<Promise<string | null>> = [
-      tryFetch(url, { Accept: ACCEPT }),
-    ];
-    if (variant) attempts.push(tryFetch(variant, { Accept: ACCEPT }));
-
-    const results = await Promise.all(attempts);
-    const markdown = results.find((r): r is string => r !== null);
-    if (!markdown) return null;
-
-    const content = markdown.trim();
-    return {
-      content,
-      source: "markdown-endpoint",
-      quality: scoreContent(content),
-      timing: Date.now() - start,
-    };
+    const targets = variant ? [url, variant] : [url];
+    const weak: Array<{ content: string; quality: number }> = [];
+    try {
+      const attempts = targets.map(async (target) => {
+        const markdown = await tryFetch(target, { Accept: ACCEPT }, cancel.signal);
+        if (!markdown) throw new Error("No Markdown response");
+        const content = markdown.trim(), quality = scoreContent(content);
+        if (quality < 0.3) {
+          weak.push({ content, quality });
+          throw new Error("Insufficient Markdown quality");
+        }
+        return { content, quality };
+      });
+      // A successful origin must not wait for a slow optional .md probe.
+      const result = await Promise.any(attempts).catch(() => weak.sort((a, b) => b.quality - a.quality)[0]);
+      return result ? { ...result, source: "markdown-endpoint", timing: Date.now() - start } : null;
+    } finally {
+      cancel.abort();
+    }
   },
 };

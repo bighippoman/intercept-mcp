@@ -9,6 +9,7 @@ interface SearXNGResult {
 
 interface SearXNGApiResponse {
   results: SearXNGResult[];
+  unresponsive_engines?: unknown[];
 }
 
 export async function searxngSearch(
@@ -28,7 +29,9 @@ export async function searxngSearch(
     if (!response.ok) return null;
     const data = (await response.json()) as SearXNGApiResponse;
 
-    const results = data.results ?? [];
+    if (!Array.isArray(data.results)) return null;
+    const results = data.results;
+    if (!results.length && data.unresponsive_engines?.length) return null;
     return {
       results: results.slice(0, count).map((r) => ({
         title: r.title,

@@ -5,6 +5,15 @@ function matches(url: string): boolean {
   return githubHandler.patterns.some((p) => p.test(url));
 }
 
+function threadDetails(comments: number) {
+  return {
+    title: "Discussion with source evidence", state: "open", body: "Original description",
+    user: { login: "reporter" }, created_at: "2026-01-01T00:00:00Z", closed_at: null,
+    labels: [], comments, merged: false, base: { ref: "main" }, head: { ref: "feature" },
+    additions: 1, deletions: 0, changed_files: 1,
+  };
+}
+
 describe("githubHandler", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -152,6 +161,68 @@ describe("githubHandler", () => {
     expect(result!.content).toContain("merged");
     expect(result!.content).toContain("feature/widget → main");
     expect(result!.content).toContain("+120 −30 across 5 files");
+  });
+
+  it.each(["issues", "pull"])("labels a truncated %s discussion as partial without requesting extra pages", async (kind) => {
+    const comments = Array.from({ length: 30 }, (_, i) => ({
+      user: { login: "commenter" }, created_at: "2026-01-02T00:00:00Z", body: `Comment ${i + 1}`,
+    }));
+    const fetchSpy = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json(threadDetails(35)))
+      .mockResolvedValueOnce(Response.json(comments));
+
+    const result = await githubHandler.handle(`https://github.com/owner/repo/${kind}/42`);
+
+    expect(result?.completeness).toBe("partial");
+    expect(result?.content).toContain("Showing 30 of 35 comments");
+    expect(result?.content).toContain("Comment 30");
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["issues", "pull"])("preserves the %s description but labels failed comments as partial", async (kind) => {
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json(threadDetails(3)))
+      .mockResolvedValueOnce(new Response("rate limited", { status: 403 }));
+
+    const result = await githubHandler.handle(`https://github.com/owner/repo/${kind}/42`);
+
+    expect(result?.completeness).toBe("partial");
+    expect(result?.content).toContain("Original description");
+    expect(result?.content).toContain("Comments could not be retrieved");
+  });
+
+  it("labels an unexpectedly short comment response as partial", async () => {
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json(threadDetails(3)))
+      .mockResolvedValueOnce(Response.json([]));
+
+    const result = await githubHandler.handle("https://github.com/owner/repo/issues/42");
+
+    expect(result?.completeness).toBe("partial");
+    expect(result?.content).toContain("Showing 0 of 3 comments");
+  });
+
+  it("keeps an exactly full comment page complete when the total is known", async () => {
+    const comments = Array.from({ length: 30 }, () => ({
+      user: null, created_at: "2026-01-02T00:00:00Z", body: "A discussion comment.",
+    }));
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json(threadDetails(30)))
+      .mockResolvedValueOnce(Response.json(comments));
+
+    const result = await githubHandler.handle("https://github.com/owner/repo/issues/42");
+
+    expect(result?.completeness).toBe("complete");
+    expect(result?.content).not.toContain("This response is partial");
+  });
+
+  it("does not make a comments request when GitHub reports none", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(threadDetails(0)));
+
+    const result = await githubHandler.handle("https://github.com/owner/repo/issues/42");
+
+    expect(result?.completeness).toBe("complete");
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
   it("fetches a release by tag", async () => {

@@ -51,8 +51,11 @@ interface SharedCacheResponse {
   source_kind?: string;
   retrieved_at?: string;
   verified_at?: string | null;
+  checked_at?: string | null;
+  validation?: "retrieved" | "not_modified";
   content_hash?: string;
   archived_at?: string;
+  title?: string;
 }
 
 function isIndirectCacheSource(source: string): boolean {
@@ -80,7 +83,9 @@ export async function sharedCacheRead(url: string, options: { maxAgeSeconds?: nu
     if (data.truncated || (data.completeness && data.completeness !== "complete")) return null;
     const actualHash = createHash('sha256').update(data.markdown).digest('hex');
     if (data.content_hash && data.content_hash !== actualHash) return null;
-    if (data.retrieved_at && (!Number.isFinite(Date.parse(data.retrieved_at)) || Date.parse(data.retrieved_at) > Date.now()+60_000)) return null;
+    for (const timestamp of [data.retrieved_at, data.verified_at, data.checked_at, data.archived_at]) {
+      if (timestamp != null && (typeof timestamp !== "string" || !Number.isFinite(Date.parse(timestamp)) || Date.parse(timestamp) > Date.now() + 60_000)) return null;
+    }
     if (typeof data.age_seconds !== "number" || !Number.isFinite(data.age_seconds) || data.age_seconds < 0 || data.age_seconds > (options.maxAgeSeconds ?? 3600)) return null;
     const archive = data.source_kind === "archive" || /wayback|arquivo|archive-ph|common-crawl/.test(data.source);
     if (archive && options.allowArchive === false) return null;
@@ -98,9 +103,12 @@ export async function sharedCacheRead(url: string, options: { maxAgeSeconds?: nu
       sourceKind: archive ? "archive" : "live",
       retrievedAt: data.retrieved_at ?? new Date(Date.now() - data.age_seconds * 1000).toISOString(),
       verifiedAt: typeof data.verified_at === "string" ? data.verified_at : undefined,
+      checkedAt: typeof data.checked_at === "string" ? data.checked_at : undefined,
+      validation: data.validation === "retrieved" || data.validation === "not_modified" ? data.validation : undefined,
       canonicalUrl: data.url,
       contentHash: actualHash,
-      archivedAt: data.archived_at,
+      archivedAt: typeof data.archived_at === "string" ? data.archived_at : undefined,
+      title: typeof data.title === "string" ? data.title : undefined,
     };
   } catch {
     return null;

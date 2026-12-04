@@ -12,10 +12,9 @@ function mockCacheResponse(body: unknown): void {
   ));
 }
 
+afterEach(() => { vi.unstubAllGlobals(); });
+
 describe("sharedCacheRead", () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
 
   it("returns direct shared-cache content", async () => {
     mockCacheResponse({
@@ -49,4 +48,13 @@ describe("sharedCacheRead", () => {
 
     await expect(sharedCacheRead("https://example.com")).resolves.toBeNull();
   });
+});
+
+it('rejects malformed or future cache verification timestamps', async () => {
+  for(const timestamp of ['invalid-date','2099-01-01T00:00:00Z']) {
+    mockCacheResponse({url:'https://example.com',markdown:LONG_MARKDOWN,trust_level:2,source:'origin',age_seconds:0,checked_at:timestamp});
+    expect(await sharedCacheRead('https://example.com')).toBeNull();
+    mockCacheResponse({url:'https://example.com',markdown:LONG_MARKDOWN,trust_level:2,source:'origin',age_seconds:0,verified_at:timestamp});
+    expect(await sharedCacheRead('https://example.com')).toBeNull();
+  }
 });

@@ -43,3 +43,15 @@ describe("searxngSearch", () => {
     expect(result).toBeNull();
   });
 });
+
+it('does not confuse a failed engine response with a successful empty query', async () => {
+  vi.spyOn(globalThis,'fetch').mockResolvedValueOnce(Response.json({ results: [], unresponsive_engines: [['engine','timeout']] }));
+  expect(await searxngSearch('query','https://search.example.org',5)).toBeNull();
+});
+
+it('keeps genuine no-results responses distinct from malformed provider data', async () => {
+  vi.spyOn(globalThis,'fetch').mockResolvedValueOnce(Response.json({ results: [] }));
+  expect((await searxngSearch('query','https://search.example.org',5))?.results).toEqual([]);
+  vi.mocked(globalThis.fetch).mockResolvedValueOnce(Response.json({ error: 'backend failed' }));
+  expect(await searxngSearch('query','https://search.example.org',5)).toBeNull();
+});

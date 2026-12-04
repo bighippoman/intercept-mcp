@@ -171,7 +171,7 @@ export function formatResult(pipelineResult: PipelineResult): string {
     .join(" → ");
 
   let out = `${result.content}\n\n---\nsource: ${result.source} | ${formatTiming(result.timing)} | ${tried}`;
-  if (result.completeness) out += `\ncontent: ${result.completeness} | kind: ${result.sourceKind ?? "live"}${result.retrievedAt ? ` | retrieved: ${result.retrievedAt}` : ""}`;
+  if (result.completeness) out += `\ncontent: ${result.completeness}${result.sourceKind ? ` | kind: ${result.sourceKind}` : ""}${result.retrievedAt ? ` | retrieved: ${result.retrievedAt}` : ""}`;
   if (diagnosis) out += `\n\n⚠️ ${diagnosis}`;
   return out;
 }

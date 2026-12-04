@@ -17,3 +17,26 @@ describe('research evidence and provider latency',()=>{
   expect(result.result.source).toBe('fast');expect(Date.now()-start).toBeLessThan(800);expect(cancelled).toBe(true);
  });
 });
+
+it('keeps short technical terms and ignores question filler', () => {
+ const content='# AI systems\n\nAI systems use training data to classify information and support decisions.\n\n# Other topic\n\nGardening improves soil and plant health.';
+ const result=relevantPassages(content,'How does AI use data?','https://example.org/guide');
+ expect(result.length).toBeGreaterThan(0);expect(result[0].text).toContain('AI systems');
+ expect(relevantPassages(content,'AI','https://example.org/guide').length).toBeGreaterThan(0);
+});
+
+it('respects the total excerpt budget and exact Unicode/whitespace offsets', () => {
+ const content='\n  # AI evidence 🌍\n\n'+Array.from({length:30},(_,i)=>`AI research example ${i} describes independent evidence and compares source methods. `).join('\n\n')+'\n  ';
+ const result=relevantPassages(content,'AI research evidence','https://example.org/guide',3,350);
+ expect(result.length).toBeGreaterThan(0);
+ expect(result.reduce((sum,p)=>sum+p.text.length,0)).toBeLessThanOrEqual(350);
+ for(const passage of result)expect(content.slice(passage.startIndex,passage.endIndex)).toBe(passage.text);
+ for(let i=0;i<result.length;i++)for(let j=i+1;j<result.length;j++)expect(result[i].endIndex<=result[j].startIndex || result[j].endIndex<=result[i].startIndex).toBe(true);
+});
+
+it('does not return repeated copies of the same relevant paragraph', () => {
+ const paragraph='AI research evaluates evidence from source documents and compares methods to explain how model behavior changes. ';
+ const content=Array.from({length:35},()=>paragraph).join('\n\n');
+ const result=relevantPassages(content,'AI research evidence','https://example.org/guide');
+ expect(result).toHaveLength(1);
+});
