@@ -3,9 +3,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 const requests = new AsyncLocalStorage<{ signal: AbortSignal }>();
 
 /** Carry MCP cancellation and an overall deadline through every fetcher. */
-export function withRequestDeadline<T>(timeoutMs: number, signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
+export function withRequestDeadline<T>(timeoutMs: number, signal: AbortSignal | undefined, run: () => Promise<T>, options: { inheritParentSignal?: boolean } = {}): Promise<T> {
   const deadline = AbortSignal.timeout(timeoutMs);
-  const parent = requestSignal();
+  const parent = options.inheritParentSignal === false ? undefined : requestSignal();
   const combined = AbortSignal.any([deadline, ...(signal ? [signal] : []), ...(parent ? [parent] : [])]);
   return requests.run({ signal: combined }, async () => {
     combined.throwIfAborted();

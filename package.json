@@ -1,6 +1,6 @@
 {
   "name": "intercept-mcp",
-  "version": "6.2.0",
+  "version": "6.3.0",
   "description": "MCP server with multi-tier fallback chain for fetching web content as clean markdown",
   "type": "module",
   "main": "build/index.js",

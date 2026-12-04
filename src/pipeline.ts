@@ -4,6 +4,8 @@ import { detectBlock, buildDiagnosis, type BlockReason } from "./classify.js";
 import { throwIfCancelled, withRequestDeadline } from "./request-context.js";
 import { providerHealthKey } from "./provider-health.js";
 
+import { contentReadinessProblem } from "./content-readiness.js";
+
 const DEFAULT_QUALITY_THRESHOLD = 0.3;
 const PARALLEL_TIER = 2;
 
@@ -20,6 +22,7 @@ export async function runPipeline(
   const orderedFetchers = fetchers.filter((f) => allowArchive || !/^(wayback|arquivo|archive-ph|common-crawl)$/.test(f.name)).sort((a, b) =>
     a.tier - b.tier || (health && a.tier <= 3 ? health.expectedCost(providerHealthKey(a.name,url)) - health.expectedCost(providerHealthKey(b.name,url)) : 0));
   const skipped = new Map<Fetcher, string>();
+  let readinessFailure: string | null = null;
   const invoke = async (f: Fetcher): Promise<FetchResult | null> => {
     throwIfCancelled();
     const healthKey = providerHealthKey(f.name, url);
@@ -30,6 +33,14 @@ export async function runPipeline(
     try {
       const result = await f.fetch(url);
       throwIfCancelled();
+      if (result) {
+        const problem = contentReadinessProblem(result.content, options.expectedText, result.mediaType);
+        if (problem) {
+          readinessFailure = problem;
+          skipped.set(f, problem);
+          return null;
+        }
+      }
       health?.record(healthKey, !!result && result.quality >= qualityThreshold, Date.now() - started);
       return result;
     } catch (error) {
@@ -51,7 +62,7 @@ export async function runPipeline(
     }
     const fetcher = orderedFetchers[i];
 
-    if (fetcher.tier > maxTier) {
+    if (fetcher.tier > maxTier || (fetcher.tier > PARALLEL_TIER && (options.expectedText || readinessFailure))) {
       i++;
       continue;
     }
@@ -158,7 +169,7 @@ export async function runPipeline(
   }
 
   throwIfCancelled();
-  const diagnosis = buildDiagnosis(blockReasons);
+  const diagnosis = readinessFailure ?? buildDiagnosis(blockReasons);
 
   if (bestFallback && bestFallback.quality >= 0.1) {
     return { result: { ...bestFallback, completeness: "partial" }, attempts, diagnosis };

@@ -308,16 +308,37 @@ describe("MCP Server Integration", () => {
       }
     });
 
+    it.each([
+      ["text/json", "  {\"record\":\"<literal>\"}  \n"],
+      ["application/x-ndjson", "{\"a\":1}\n{\"a\":2}\n"],
+      ["text/csv", "name,value\r\nfirst,42\r\n"],
+      ["application/xml", "<items><item>42</item></items>\n"],
+    ])("returns the literal %s representation in the first MCP text block", async (type, body) => {
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+        new Response(body, { headers: { "content-type": type } }));
+      try {
+        const result = await client.callTool({
+          name: "fetch",
+          arguments: { url: "https://data.example.org/report", maxTier: 1, noCache: true },
+        });
+        expect(result.isError).toBeFalsy();
+        expect(result.content[0]).toEqual({ type: "text", text: body });
+        expect(result.content[1]).toMatchObject({ type: "text", text: expect.stringContaining("source:") });
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
     it("truncates content at maxLength and reports pagination in structuredContent", async () => {
-      const longBody = "word ".repeat(5000);
+      const longBody = Array.from({ length: 500 }, (_, index) => `Observation ${index} is available in the public report.`).join(" ");
       const html = `<html><head>
         <title>Long Page</title>
         <meta property="og:title" content="Long Page" />
-        <meta property="og:description" content="${longBody}" />
-      </head><body></body></html>`;
+
+      </head><body><main><p>${longBody}</p></main></body></html>`;
 
       const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() =>
-        Promise.resolve(new Response(html, { status: 200 }))
+        Promise.resolve(new Response(html, { status: 200, headers: { "content-type": "text/html" } }))
       );
 
       try {
@@ -328,6 +349,7 @@ describe("MCP Server Integration", () => {
 
         const structured = result.structuredContent as {
           truncated: boolean;
+          completeness: string;
           nextStartIndex?: number;
           contentLength: number;
           returnedLength: number;
@@ -473,7 +495,7 @@ describe("MCP Server Integration", () => {
         <title>Research Article</title>
         <meta property="og:title" content="Research Article" />
         <meta property="og:description" content="The article content that the research tool should fetch and include in its combined output for the agent." />
-      </head><body></body></html>`;
+      </head><body><main><h1>Research Article</h1><p>The article reports independently collected research evidence. Researchers compared the measured outcomes against their original hypothesis and documented the limitations of their methods.</p><p>The source includes the experimental design, observations and interpretation so readers can inspect the supporting evidence. These findings apply to the tested conditions and should not be generalized beyond the measured sample.</p></main></body></html>`;
 
       const originalEnv = { ...process.env };
       process.env.BRAVE_API_KEY = "test-key";
@@ -502,6 +524,7 @@ describe("MCP Server Integration", () => {
         expect(structured.query).toBe("test research query");
         expect(structured.searchSource).toBe("brave");
         expect(structured.results).toHaveLength(1);
+        expect(structured.results[0].fetched).toBe(true);
 
         const content = result.content as Array<{ type: string; text: string }>;
         expect(content[0].text).toContain("# Research: test research query");

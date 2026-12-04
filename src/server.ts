@@ -1,3 +1,4 @@
+import { contentReadinessProblem } from "./content-readiness.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { createHash } from "node:crypto";
@@ -96,6 +97,7 @@ function envInt(name: string, fallback: number): number {
 }
 
 interface FetchOptions {
+  expectedText?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
   maxAgeSeconds?: number;
@@ -112,6 +114,14 @@ interface FetchOutcome {
   ok: boolean;
   pipelineResult: PipelineResult;
   image?: ImageResult;
+}
+
+function isSensitiveUrl(url: string): boolean {
+  return /(?:[?&](?:token|sig|signature|access_token|key|api_key|x-amz-[^=]+|x-goog-[^=]+)=)|^https?:\/\/[^/]*@/i.test(url);
+}
+
+function publicDestination(url: string): boolean {
+  return !isSensitiveUrl(url) && !hasAuthFor(url);
 }
 
 function failureOutcome(content: string, attemptName?: string): FetchOutcome {
@@ -146,6 +156,7 @@ async function performFetchInner(
   // Direct image URLs have no extractable text — hand the image to the agent's
   // vision model instead. Bypasses the text pipeline and cache (base64 is heavy).
   if (allowImage && isImageUrl(normalizedUrl)) {
+    if (options.expectedText) return failureOutcome("Text verification is unavailable for image results", "image");
     const image = await fetchImage(normalizedUrl);
     if (image) {
       const note = `Image fetched from ${normalizedUrl} (${image.mimeType}, ${Math.round(image.bytes / 1024)} KB). Rendered as an image block for vision.`;
@@ -162,7 +173,7 @@ async function performFetchInner(
   }
 
   if (!noCache) {
-    if (!options.providerBudget && cache.isFailure(failureKey)) {
+    if (!options.expectedText && !options.providerBudget && cache.isFailure(failureKey)) {
       return failureOutcome(
         `Failed to fetch content from ${normalizedUrl}. This URL failed earlier in this session and was not re-attempted. Pass noCache: true to force a retry.`,
         "session-cache",
@@ -173,7 +184,7 @@ async function performFetchInner(
     const lastChecked = Math.max(...[cached?.result.retrievedAt, cached?.result.verifiedAt, cached?.result.checkedAt]
       .filter((value): value is string => !!value).map(Date.parse));
     const cachedAge = Number.isFinite(lastChecked) ? (Date.now() - lastChecked) / 1000 : Infinity;
-    if (cached && cachedAge <= maxAgeSeconds && (allowArchive || cached.result.sourceKind !== "archive")) {
+    if (cached && !contentReadinessProblem(cached.result.content, options.expectedText, cached.result.mediaType) && cachedAge <= maxAgeSeconds && (allowArchive || cached.result.sourceKind !== "archive")) {
       const original = cached.result.source;
       return {
         ok: true,
@@ -190,7 +201,7 @@ async function performFetchInner(
   // shared cache (don't publish private content; don't serve an anonymous copy
   // in its place). The in-process session cache is fine.
   const authed = hasAuthFor(normalizedUrl);
-  const sensitiveUrl = /(?:[?&](?:token|sig|signature|access_token|key|api_key|x-amz-[^=]+|x-goog-[^=]+)=)|^https?:\/\/[^/]*@/i.test(normalizedUrl);
+  const sensitiveUrl = isSensitiveUrl(normalizedUrl);
   const githubToken = !!process.env.GITHUB_TOKEN && /(^|\.)github\.com$/.test(new URL(normalizedUrl).hostname);
   const useSharedCache = !authed && !githubToken && !sensitiveUrl && process.env.INTERCEPT_SHARED_CACHE !== "false";
 
@@ -199,14 +210,16 @@ async function performFetchInner(
   throwIfCancelled();
   if (handlerResult?.completeness === "unavailable") return failureOutcome(handlerResult.content, handlerResult.source);
   if (handlerResult) {
+    const problem = contentReadinessProblem(handlerResult.content, options.expectedText, handlerResult.mediaType);
+    if (problem) return failureOutcome(problem, handlerResult.source);
     const metadata = handlerResult.sourceKind === "metadata" || handlerResult.source === "arxiv";
     const pipelineResult: PipelineResult = {
       result: enrichResult({ ...handlerResult, quality: metadata ? 0.5 : 0.9, completeness: handlerResult.completeness ?? (metadata ? "partial" : "complete"), sourceKind: metadata ? "metadata" : "live" }, normalizedUrl),
       attempts: [{ name: handlerResult.source, status: "success" as const, quality: 1.0, timing: handlerResult.timing }],
     };
-    cache.set(normalizedUrl, pipelineResult);
+    if (pipelineResult.result.completeness === "complete") cache.set(normalizedUrl, pipelineResult);
     // Contribute to shared cache (fire-and-forget)
-    if (useSharedCache && pipelineResult.result.completeness === "complete" && process.env.INTERCEPT_CACHE_READ_ONLY !== "true") {
+    if (useSharedCache && publicDestination(pipelineResult.result.canonicalUrl ?? normalizedUrl) && pipelineResult.result.completeness === "complete" && process.env.INTERCEPT_CACHE_READ_ONLY !== "true") {
       sharedCacheWrite(normalizedUrl, handlerResult.content, handlerResult.source);
     }
     return { ok: true, pipelineResult };
@@ -215,7 +228,7 @@ async function performFetchInner(
   // Shared agentsweb.org cache — checked after handlers but before the fetcher pipeline
   if (!noCache && useSharedCache) {
     const sharedResult = await sharedCacheRead(normalizedUrl, { maxAgeSeconds, allowArchive });
-    if (sharedResult && sharedResult.quality >= 0.3) {
+    if (sharedResult && sharedResult.quality >= 0.3 && !contentReadinessProblem(sharedResult.content, options.expectedText, sharedResult.mediaType)) {
       const pipelineResult: PipelineResult = {
         result: sharedResult,
         attempts: [{ name: "agentsweb", status: "success" as const, quality: sharedResult.quality, timing: sharedResult.timing }],
@@ -229,19 +242,19 @@ async function performFetchInner(
 
   // Authenticated pages must use direct origin requests, never anonymous intermediaries.
   const fetchers = authed || githubToken || sensitiveUrl ? [markdownEndpointFetcher, rawFetcher] : FETCHERS;
-  const pipelineResult = await runPipeline(normalizedUrl, fetchers, { maxTier, allowArchive, providerBudget: options.providerBudget, health: authed || githubToken || sensitiveUrl ? undefined : health });
+  const pipelineResult = await runPipeline(normalizedUrl, fetchers, { maxTier, allowArchive, expectedText: options.expectedText, providerBudget: options.providerBudget, health: authed || githubToken || sensitiveUrl ? undefined : health });
   throwIfCancelled();
   pipelineResult.result = enrichResult(pipelineResult.result, normalizedUrl);
 
   if (pipelineResult.result.source === "none") {
-    if (!options.providerBudget) cache.setFailure(failureKey);
+    if (!options.expectedText && !options.providerBudget) cache.setFailure(failureKey);
     return { ok: false, pipelineResult };
   }
 
-  cache.set(normalizedUrl, pipelineResult);
+  if (pipelineResult.result.completeness === "complete") cache.set(normalizedUrl, pipelineResult);
 
   // Contribute to shared cache (fire-and-forget)
-  if (useSharedCache && pipelineResult.result.completeness === "complete" && pipelineResult.result.sourceKind === "live" && process.env.INTERCEPT_CACHE_READ_ONLY !== "true") {
+  if (useSharedCache && publicDestination(pipelineResult.result.canonicalUrl ?? normalizedUrl) && pipelineResult.result.completeness === "complete" && pipelineResult.result.sourceKind === "live" && process.env.INTERCEPT_CACHE_READ_ONLY !== "true") {
     sharedCacheWrite(normalizedUrl, pipelineResult.result.content, pipelineResult.result.source);
   }
 
@@ -267,16 +280,22 @@ function enrichResult(result: PipelineResult["result"], url: string): PipelineRe
 }
 
 export async function performFetch(cache: LRUCache, url: string, options: FetchOptions = {}): Promise<FetchOutcome> {
-  options = { ...options, noCache: options.noCache || options.maxAgeSeconds === 0 };
+  options = {
+    ...options,
+    noCache: options.noCache || options.maxAgeSeconds === 0,
+    allowArchive: options.expectedText ? false : options.allowArchive,
+  };
   const parent = requestSignal();
   if (parent) options.signal = options.signal ? AbortSignal.any([parent, options.signal]) : parent;
   let flight = flights.get(cache);
   if (!flight) { flight = new SingleFlight(); flights.set(cache, flight); }
   if (options.providerBudget && !budgetIds.has(options.providerBudget)) budgetIds.set(options.providerBudget, ++nextBudgetId);
-  const key = JSON.stringify([url, options.maxTier, options.noCache, options.allowImage, options.maxAgeSeconds, options.allowArchive, options.timeoutMs, options.providerBudget ? budgetIds.get(options.providerBudget) : null]);
+  const key = JSON.stringify([url, options.expectedText, options.maxTier, options.noCache, options.allowImage, options.maxAgeSeconds, options.allowArchive, options.timeoutMs, options.providerBudget ? budgetIds.get(options.providerBudget) : null]);
   try {
     return await flight.run(key, options.signal, (signal) =>
-      withRequestDeadline(options.timeoutMs ?? 25_000, signal, () => performFetchInner(cache, url, options)));
+      // Each waiter already observes its parent signal. Shared work must belong
+      // to SingleFlight's controller, not whichever caller happened to start it.
+      withRequestDeadline(options.timeoutMs ?? 25_000, signal, () => performFetchInner(cache, url, options), { inheritParentSignal: false }));
   } catch (error) {
     return failureOutcome(error instanceof Error ? error.message : "Retrieval cancelled or deadline exceeded", "deadline");
   }
@@ -307,6 +326,7 @@ function fetchStructured(url: string, outcome: FetchOutcome, slice: ContentSlice
     validation: result.validation,
     canonicalUrl: result.canonicalUrl ?? url,
     contentHash: result.contentHash,
+    mediaType: result.mediaType,
     archivedAt: result.archivedAt,
     title: result.title,
     contentLength: slice.totalLength,
@@ -434,6 +454,7 @@ export function createServer(): McpServer {
     truncated: z.boolean(),
     nextStartIndex: z.number().optional().describe("Pass as startIndex to fetch the next chunk"),
     cacheAgeSeconds: z.number().optional().describe("Age of the content when served from the shared cache"),
+    mediaType: z.string().optional().describe("Origin media type when available"),
     mimeType: z.string().optional().describe("Set when the URL is an image returned as an image block"),
     bytes: z.number().optional().describe("Image size in bytes, when an image was returned"),
   };
@@ -446,6 +467,7 @@ export function createServer(): McpServer {
         "Fetch a public or authenticated URL as readable Markdown, with source, retrieval time, content hash and completeness. Specialized handlers support GitHub, Wikipedia, YouTube transcripts, PDFs, arXiv and tweets. Otherwise checks fresh shared content, then native Markdown/direct HTML, hosted rendering, and labeled archive fallbacks. Authenticated requests use direct sources only. Paginate long pages with startIndex and maxLength. noCache forces retrieval and disables archives unless explicitly allowed.",
       inputSchema: {
         ...retrievalInputs,
+        expectedText: z.string().trim().min(1).max(256).optional().describe("Require this text in the full document before pagination. Comparison ignores case and whitespace differences and uses live retrieval through tier 2."),
         url: z.string().url().describe("The URL to fetch"),
         maxTier: z
           .number()
@@ -480,10 +502,10 @@ export function createServer(): McpServer {
         openWorldHint: true,
       },
     },
-    async ({ url, maxTier, maxLength, startIndex, noCache, timeoutMs, maxAgeSeconds, allowArchive, maxProviderAttempts }, extra) => {
+    async ({ url, expectedText, maxTier, maxLength, startIndex, noCache, timeoutMs, maxAgeSeconds, allowArchive, maxProviderAttempts }, extra) => {
       const normalizedUrl = normalizeUrl(url);
       const budget = providerBudget(maxProviderAttempts);
-      const outcome = await performFetch(cache, normalizedUrl, { maxTier, noCache: noCache || maxAgeSeconds === 0, timeoutMs, maxAgeSeconds, allowArchive, signal: extra.signal, health, providerBudget: budget });
+      const outcome = await performFetch(cache, normalizedUrl, { expectedText, maxTier, noCache, timeoutMs, maxAgeSeconds, allowArchive, signal: extra.signal, health, providerBudget: budget });
 
       if (!outcome.ok) {
         return {
@@ -514,9 +536,16 @@ export function createServer(): McpServer {
       }
 
       const { text, slice } = renderFetchText(outcome.pipelineResult, maxLength ?? DEFAULT_MAX_LENGTH, startIndex ?? 0);
+      // Keep native data directly parseable. Pagination notices and provider
+      // diagnostics belong in a separate MCP block from the returned bytes of text.
+      const mediaType = outcome.pipelineResult.result.mediaType;
+      const native = mediaType && !/^(?:text\/(?:html|(?:x-)?markdown)|application\/(?:xhtml\+xml|pdf))(?:;|$)/i.test(mediaType);
+      const content = native && slice.returnedLength > 0
+        ? [text.slice(0, slice.returnedLength), text.slice(slice.returnedLength).trimStart()]
+        : [text];
       return {
         structuredContent: fetchStructured(normalizedUrl, outcome, slice),
-        content: [{ type: "text" as const, text }],
+        content: content.map(value => ({ type: "text" as const, text: value })),
       };
     }
   );
@@ -627,6 +656,8 @@ export function createServer(): McpServer {
       },
       outputSchema: {
         query: z.string(),
+        status: z.enum(["ok", "partial", "failed", "no_results", "cancelled"]),
+        stopReason: z.enum(["deadline", "cancelled"]).optional(),
         searchSource: z.string(),
         searchStatus: z.enum(["ok", "no_results"]).optional(),
         searchAttempts: z.array(z.object({ source: z.string(), status: z.enum(["success", "empty", "unavailable"]) })).optional(),
@@ -635,6 +666,8 @@ export function createServer(): McpServer {
             ...fetchOutputSchema,
             title: z.string(),
             fetched: z.boolean(),
+            status: z.enum(["ok", "failed", "timed_out", "cancelled"]),
+            error: z.string().optional(),
             passages: z.array(z.object({text:z.string(),heading:z.string(),startIndex:z.number(),endIndex:z.number(),citationUrl:z.string(),headingPath:z.array(z.string()).optional(),kind:z.enum(["paragraph","code","table","list"]).optional(),truncated:z.boolean().optional()})).optional(),
           })
         ),
@@ -646,42 +679,90 @@ export function createServer(): McpServer {
         openWorldHint: true,
       },
     },
-    async ({ query, count, maxLength, site, freshness, timeoutMs, passagesOnly, maxProviderAttempts }, extra) => withRequestDeadline(timeoutMs ?? 35_000, extra.signal, async () => {
+    async ({ query, count, maxLength, site, freshness, timeoutMs, passagesOnly, maxProviderAttempts }, extra) => {
       const progressToken = extra._meta?.progressToken;
-      if (progressToken !== undefined) await extra.sendNotification({method:"notifications/progress",params:{progressToken,progress:0,total:count+1,message:"Finding sources"}});
-      const searchResult = await runSearch(query, count, { site, freshness });
+      const progress = (value: number, total: number | undefined, message: string) => {
+        if (progressToken === undefined || extra.signal.aborted) return;
+        // A progress transport failure must not discard already retrieved evidence.
+        try {
+          void extra.sendNotification({method:"notifications/progress",params:{progressToken,progress:value,...(total !== undefined ? {total} : {}),message}}).catch(() => {});
+        } catch { /* The result remains available even if the transport closes. */ }
+      };
+      const state: { search: SearchResponse | null; top: SearchResponse["results"]; outcomes: Array<FetchOutcome | undefined> } = { search: null, top: [], outcomes: [] };
+      let acceptingResults = true, settledCount = 0, fetchedCount = 0;
+      let stopReason: "deadline" | "cancelled" | undefined;
+      let errorMessage: string | undefined;
+      const deadlineMs = timeoutMs ?? 35_000;
+      progress(0,undefined,"Finding sources");
+      try {
+        await withRequestDeadline(deadlineMs, extra.signal, async () => {
+          state.search = await runSearch(query, count, { site, freshness });
+          throwIfCancelled();
+          if (!state.search?.results.length) return;
+          state.top = state.search.results.slice(0,count);
+          // Progress includes source discovery and assembling the final response.
+          progress(1,state.top.length+2,"Sources found; retrieving evidence");
+          const budget = providerBudget(maxProviderAttempts);
+          await Promise.all(state.top.map(async (source,index) => {
+            // The inherited overall signal supplies the remaining deadline. Do not
+            // silently impose performFetch's shorter default on a longer request.
+            const outcome = await performFetch(cache, normalizeUrl(source.url), { allowImage: false, timeoutMs: deadlineMs, signal: extra.signal, health, providerBudget: budget });
+            if (!acceptingResults || requestSignal()?.aborted || extra.signal.aborted) return;
+            state.outcomes[index] = outcome;
+            settledCount++;
+            if (outcome.ok) fetchedCount++;
+            progress(settledCount+1,state.top.length+2,`Checked ${settledCount} of ${state.top.length} sources; ${fetchedCount} retrieved`);
+          }));
+        });
+      } catch (error) {
+        if (extra.signal.aborted) stopReason = "cancelled";
+        else if (error instanceof Error && error.name === "TimeoutError") stopReason = "deadline";
+        else errorMessage = error instanceof Error ? error.message : "Research failed";
+      } finally {
+        acceptingResults = false;
+      }
+      if (extra.signal.aborted) stopReason = "cancelled";
+      const searchResult = state.search;
 
-      if (searchResult?.results.length === 0) {
+      if (!stopReason && !errorMessage && searchResult?.results.length === 0) {
+        progress(1,1,"No search results");
         return {
-          structuredContent: { query, searchSource: searchResult.source, searchStatus: "no_results", searchAttempts: searchResult.attempts, results: [] },
+          structuredContent: { query, status: "no_results", searchSource: searchResult.source, searchStatus: "no_results", searchAttempts: searchResult.attempts, results: [] },
           content: [{ type: "text" as const, text: `No search results were returned for "${query}" by the responding search providers.` }],
         };
       }
-      if (!searchResult) {
+      if (!searchResult || !state.top.length) {
+        const status = stopReason === "cancelled" ? "cancelled" : "failed";
+        const message = stopReason === "deadline" ? "Research deadline reached before source discovery finished. Try a narrower query or a longer timeoutMs."
+          : stopReason === "cancelled" ? "Research cancelled. No further sources were requested."
+          : errorMessage ? `Research stopped: ${errorMessage}`
+          : "Research failed: all search backends were unavailable. Optionally set BRAVE_API_KEY or SEARXNG_URL for more reliable search.";
+        progress(1,1,message);
         return {
           isError: true,
+          structuredContent: { query, status, ...(stopReason ? {stopReason} : {}), searchSource: searchResult?.source ?? "none", searchAttempts: searchResult?.attempts, results: [] },
           content: [
             {
               type: "text" as const,
-              text: "Research failed: all search backends were unavailable. Optionally set BRAVE_API_KEY or SEARXNG_URL for more reliable search.",
+              text: message,
             },
           ],
         };
       }
 
       const perUrlLength = maxLength ?? DEFAULT_BATCH_MAX_LENGTH;
-      const top = searchResult.results.slice(0, count);
-      const budget = providerBudget(maxProviderAttempts);
-      const outcomes = await Promise.all(
-        top.map((r) => performFetch(cache, normalizeUrl(r.url), { allowImage: false, signal: extra.signal, health, providerBudget: budget }))
-      );
-
-      const sections: string[] = [`# Research: ${query}`, `search source: ${searchResult.source}`, ""];
+      const top = state.top;
+      const status = stopReason === "cancelled" ? "cancelled" : fetchedCount === 0 ? "failed" : fetchedCount < top.length ? "partial" : "ok";
+      const summary = `${fetchedCount} of ${top.length} sources retrieved.${stopReason === "deadline" ? " Overall deadline reached; completed evidence is preserved." : stopReason === "cancelled" ? " Research cancelled; unfinished retrievals were stopped." : errorMessage ? " "+errorMessage : ""}`;
+      const sections: string[] = [`# Research: ${query}`, `search source: ${searchResult.source}`, `status: ${status} — ${summary}`, ""];
       const structured: Array<Record<string, unknown>> = [];
 
       for (let i = 0; i < top.length; i++) {
         const r = top[i];
-        const outcome = outcomes[i];
+        const outcome = state.outcomes[i] ?? failureOutcome(stopReason === "deadline" ? "Overall research deadline reached before this source finished. Fetch this URL separately to retry."
+          : stopReason === "cancelled" ? "Source retrieval cancelled by the caller."
+          : errorMessage ?? "Source retrieval did not complete.",stopReason ?? "research");
+        const sourceStatus = state.outcomes[i] ? outcome.ok ? "ok" : "failed" : stopReason === "deadline" ? "timed_out" : stopReason === "cancelled" ? "cancelled" : "failed";
         const { text: fullText, slice } = renderFetchText(outcome.pipelineResult, perUrlLength, 0);
         const passages = outcome.ok ? relevantPassages(outcome.pipelineResult.result.content, query, r.url, 3, perUrlLength) : [];
         const text = passagesOnly && outcome.ok
@@ -695,7 +776,9 @@ export function createServer(): McpServer {
           ...evidence,
           title: r.title,
           fetched: outcome.ok,
-          returnedLength,
+          status: sourceStatus,
+          ...(!outcome.ok ? {error:outcome.pipelineResult.result.content.slice(0,1000),contentLength:0,nextStartIndex:undefined} : {}),
+          returnedLength: outcome.ok ? returnedLength : 0,
           truncated: outcome.ok && returnedLength < slice.totalLength,
           completeness: outcome.ok && returnedLength < slice.totalLength ? "partial" : evidence.completeness,
           // Passage selection is not sequential pagination.
@@ -704,12 +787,13 @@ export function createServer(): McpServer {
         });
       }
 
-      if (progressToken !== undefined) await extra.sendNotification({method:"notifications/progress",params:{progressToken,progress:count+1,total:count+1,message:"Sources ready"}});
+      progress(settledCount+2,top.length+2,summary);
       return {
-        structuredContent: { query, searchSource: searchResult.source, searchStatus: searchResult.status, searchAttempts: searchResult.attempts, results: structured },
+        isError: status === "failed" || status === "cancelled" ? true : undefined,
+        structuredContent: { query, status, ...(stopReason ? {stopReason} : {}), searchSource: searchResult.source, searchStatus: searchResult.status, searchAttempts: searchResult.attempts, results: structured },
         content: [{ type: "text" as const, text: sections.join("\n\n") }],
       };
-    }).catch(error => ({isError:true,content:[{type:"text" as const,text:`Research stopped: ${error instanceof Error ? error.message : "cancelled"}`}]}))
+    }
   );
 
   server.registerTool(
