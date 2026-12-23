@@ -7,17 +7,23 @@
     "url": "https://github.com/bighippoman/intercept-mcp",
     "source": "github"
   },
-  "version": "6.3.0",
+  "version": "6.4.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "intercept-mcp",
-      "version": "6.3.0",
+      "version": "6.4.0",
       "transport": {
         "type": "stdio"
       },
       "runtimeHint": "npx",
       "environmentVariables": [
+        {
+          "name": "INTERCEPT_AGENT_GRANTS",
+          "description": "Private JSON map of project IDs to delegated profiles and tokens. Omit for ordinary workspace access.",
+          "isRequired": false,
+          "isSecret": true
+        },
         {
           "name": "BRAVE_API_KEY",
           "description": "Brave Search API key for the search tool. Not needed for the fetch tool.",

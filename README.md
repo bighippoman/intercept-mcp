@@ -77,6 +77,10 @@ The doctor checks Node.js, configuration, an actual local MCP handshake and the 
 
 Use [guided setup](https://agentsweb.org/integrations) for client-specific instructions. The website's connection check verifies the public API; `doctor` verifies the local package. Confirm the registered tools inside your MCP client to check its own configuration.
 
+### New in 6.4
+
+[Delegated access](#delegated-access) lets an editor limit a research agent to one project. Use a reader, runner or exporter key from Agentsweb 2.4.0 or later. Verify the installed version and run `intercept-mcp doctor --offline` before connecting a delegated client. Older releases ignore the grant setting.
+
 ### New in 6.3
 
 - Direct retrieval preserves native JSON, CSV and plain text. The first text block of a native `fetch` response contains the data. Pagination notes and diagnostics are returned separately.
@@ -220,6 +224,8 @@ An empty response tries the next provider. Structured output records `status` (`
 
 ### `research_workspace`
 
+For an autonomous agent, start with [delegated access](#delegated-access) and give it a grant for the specific project. The editor workflow below can create projects and issue private credentials.
+
 Use the same private project in [agentsweb](https://agentsweb.org/workspace) and your MCP client. A typical sequence is `create` → `plan` → inspect/edit the proposed plan → `set_plan` → `run` → `get` → `evidence`. Planning does not start retrieval. `get` returns saved requirements, notes, preferences, the matrix, progress and pending proposals.
 
 Actions: `create`, `get`, `update`, `plan`, `set_plan`, `run`, `pause`, `cancel`, `evidence`, `review`, `share`, `revoke_share`, and `export`. Except `create`, supply `projectId`. A plan contains up to six `entities` (`name`, optional public `url`) and six `criteria` (`name`, optional `description`). The service applies its own validation and resource caps.
@@ -248,6 +254,36 @@ This is a credential configuration example, not a tool argument. Never commit th
 `pause` preserves progress; `run` with `resume: true` continues the same run and remaining budget. `cancel` ends that run. `review` requires `proposalId` and `reviewAction: "accept" | "dismiss"`; inspect the proposal and pass `expectedRevision` when available. Source updates never silently replace an existing cell. Use `evidenceId` for frozen quotes, and `format: "json" | "markdown" | "csv"` for exports. Viewer shares omit private notes and can be revoked using `shareId`.
 
 Public source content may enter the shared cache. Model-generated interpretations are labeled inference even when their quotes match; exact citation validation is not factual verification. Missing evidence remains a gap. Source, model and scheduling availability can limit a run. See the [workspace API contract](https://github.com/bighippoman/agentsweb/blob/main/docs/research-workspace.md).
+
+#### Delegated access
+
+Use a dedicated MCP process with `INTERCEPT_AGENT_GRANTS` when the agent should have limited rights to existing projects. Choose the smallest profile that covers the task.
+
+| Profile | Allowed workspace actions | What the agent can do |
+| --- | --- | --- |
+| `reader` | `get`, `evidence` | Inspect the project and its evidence. |
+| `runner` | `get`, `evidence`, `run`, `pause` | Start one run of an accepted plan at the approved project revision. Pause that run or resume it with `"resume": true`. |
+| `exporter` | `get`, `evidence`, `export` | Export JSON, Markdown or CSV. |
+
+1. From a trusted editor client outside MCP, send `POST /projects/:id/grants` with editor bearer authorization and a JSON body such as `{"profile":"reader","ttl_seconds":3600}`. The lifetime can be 60 to 86,400 seconds. Keep the returned `grant_id` for revocation. Supply the one-time `token` only through the MCP process's private environment.
+2. Set `INTERCEPT_AGENT_GRANTS` to a JSON map of 1–100 project UUIDs, each with a matching profile and a 64-character lowercase hexadecimal token. The following example uses a placeholder. Keep editor keys out of this process.
+
+```json
+{
+  "env": {
+    "INTERCEPT_AGENT_GRANTS": "{\"11111111-1111-4111-8111-111111111111\":{\"profile\":\"reader\",\"token\":\"REPLACE_WITH_PRIVATE_GRANT_TOKEN\"}}"
+  }
+}
+```
+
+3. Restart Intercept when changing grants. Run `intercept-mcp doctor --offline` in the same environment to validate the configuration. Only the API can confirm expiry, revocation and run ownership.
+4. Call `research_workspace` with `{"action":"get","projectId":"11111111-1111-4111-8111-111111111111"}`. For a runner, use `run` without budget or refresh overrides. The editor can list grants with `GET /projects/:id/grants` and revoke one with `DELETE /projects/:id/grants/:grant_id`.
+
+Setting the variable at startup disables editor and viewer key lookup for the session. Empty or invalid configuration blocks all workspace calls. Agents cannot create or edit projects, read private notes, administer shares or issue grants. Project details and evidence are still visible to readers, so consider their contents before granting access. These restrictions apply to `research_workspace` only.
+
+Intercept sends the grant in the bearer header and the requested profile in `X-Agentsweb-Grant` to the fixed Agentsweb API. Use a Worker that supports delegated access. The client rejects successful responses without a matching profile header and checks the project ID, access type and profile on `get`. It never retries with editor credentials.
+
+Run `npm test -- src/__tests__/agent-grants.test.ts` to exercise all 39 profile and action combinations through an in-memory MCP connection with synthetic credentials and mocked HTTP.
 
 ## Verification and live benchmarks
 
@@ -312,6 +348,7 @@ Fetch a URL and extract the key points from the content.
 | `SEARXNG_URL` | No | Self-hosted SearXNG instance URL (recommended) |
 | `GITHUB_TOKEN` | No | GitHub token raising API rate limits for the issue/PR/release handler |
 | `INTERCEPT_WORKSPACES` | No | Private JSON map of project UUID → editor or viewer access key for `research_workspace`; never include keys in tool arguments |
+| `INTERCEPT_AGENT_GRANTS` | No | [Delegated access](#delegated-access) for `research_workspace`. Maps each project UUID to a profile and a private grant token. Takes precedence over `INTERCEPT_WORKSPACES`. |
 | `INTERCEPT_AUTH` | No | JSON map of domain → headers/cookies, to fetch content you're logged in to (see [Per-domain authentication](#per-domain-authentication-intercept_auth)) |
 | `CF_API_TOKEN` | No | Cloudflare API token with "Browser Rendering - Edit" permission |
 | `CF_ACCOUNT_ID` | No | Cloudflare account ID (required if `CF_API_TOKEN` is set) |
