@@ -3,7 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { fetchWithTimeout } from "./fetch-with-timeout.js";
 import { withRequestDeadline } from "./request-context.js";
-import { workspaceCredentials } from "./workspace-client.js";
+import { workspaceCredentials, workspaceGrants } from "./workspace-client.js";
 
 const require = createRequire(import.meta.url);
 const { version } = require("../package.json") as { version: string };
@@ -35,11 +35,20 @@ export function configurationChecks(env: NodeJS.ProcessEnv): DoctorCheck[] {
       checks.push({ name: "Private authentication", status: "fail", message: "INTERCEPT_AUTH must be a JSON object mapping domains to string header values. Correct it before starting Intercept." });
     }
   } else checks.push({ name: "Private authentication", status: "pass", message: "No per-domain credentials configured. Public retrieval is available." });
-  try {
-    const configured = workspaceCredentials(env.INTERCEPT_WORKSPACES);
-    checks.push({ name: "Research workspaces", status: "pass", message: configured.size ? `${configured.size} project key(s) configured. IDs and keys are hidden; private projects are not contacted by doctor.` : "No project keys configured. New projects can be created; configure keys locally to reopen existing projects." });
-  } catch {
-    checks.push({ name: "Research workspaces", status: "fail", message: "INTERCEPT_WORKSPACES must be a JSON object mapping project UUIDs to 64-character hexadecimal access keys. No values are displayed." });
+  if (env.INTERCEPT_AGENT_GRANTS !== undefined) {
+    try {
+      const grants = workspaceGrants(env.INTERCEPT_AGENT_GRANTS);
+      checks.push({ name: "Research workspaces", status: "pass", message: `Delegated mode with ${grants.size} project grant(s). Editor access is disabled. No IDs or keys are displayed. Expiry and revocation are checked by the API.` });
+    } catch {
+      checks.push({ name: "Research workspaces", status: "fail", message: "Invalid INTERCEPT_AGENT_GRANTS. Configure 1–100 project UUIDs, each with a lowercase 64-character hex token and a reader, runner or exporter profile. Editor access remains disabled." });
+    }
+  } else {
+    try {
+      const configured = workspaceCredentials(env.INTERCEPT_WORKSPACES);
+      checks.push({ name: "Research workspaces", status: "pass", message: configured.size ? `${configured.size} project key(s) configured. IDs and keys are hidden; private projects are not contacted by doctor.` : "No project keys configured. New projects can be created; configure keys locally to reopen existing projects." });
+    } catch {
+      checks.push({ name: "Research workspaces", status: "fail", message: "INTERCEPT_WORKSPACES must be a JSON object mapping project UUIDs to 64-character hexadecimal access keys. No values are displayed." });
+    }
   }
   for (const name of ["SEARXNG_URL", "FLARESOLVERR_URL", "WEB_UNLOCKER_URL"]) {
     if (!env[name]) continue;

@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { requestSignal } from "./request-context.js";
 
 const ORIGIN = "https://agentsweb.org";
@@ -21,6 +22,39 @@ export const WORKSPACE_ACTIONS = [
   "export",
 ] as const;
 export type WorkspaceAction = (typeof WORKSPACE_ACTIONS)[number];
+
+export const AGENT_ACTIONS = ["get", "evidence", "run", "pause", "export"] as const;
+const grantSchema = z.strictObject({
+  token: z.string().regex(/^[a-f0-9]{64}$/),
+  profile: z.enum(["reader", "runner", "exporter"]),
+});
+type Grant = z.infer<typeof grantSchema>;
+const permitted: Record<Grant["profile"], ReadonlySet<WorkspaceAction>> = {
+  reader: new Set(["get", "evidence"]),
+  runner: new Set(["get", "evidence", "run", "pause"]),
+  exporter: new Set(["get", "evidence", "export"]),
+};
+
+export function workspaceGrants(raw: string): Map<string, Grant> {
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      throw new Error();
+    const entries = Object.entries(value);
+    if (!entries.length || entries.length > 100) throw new Error();
+    const grants = new Map<string, Grant>();
+    for (const [id, grant] of entries) {
+      if (!UUID.test(id)) throw new Error();
+      grants.set(id, grantSchema.parse(grant));
+    }
+    return grants;
+  } catch {
+    // JSON and schema errors may contain configuration fragments.
+    throw new Error(
+      "Invalid INTERCEPT_AGENT_GRANTS. Check the local project grants and restart. Editor access is disabled.",
+    );
+  }
+}
 
 export function workspaceCredentials(raw?: string): Map<string, string> {
   if (!raw) return new Map();
@@ -72,17 +106,71 @@ function identifier(value: string | undefined, label: string): string {
   return value;
 }
 
+function delegatedRequest(
+  input: WorkspaceRequest,
+  grant: Grant,
+): WorkspaceRequest {
+  if (!permitted[grant.profile].has(input.action))
+    throw new Error("The project grant does not allow this workspace action.");
+  const { action, body } = input;
+  if (
+    (input.evidenceId !== undefined && action !== "evidence") ||
+    (input.format !== undefined && action !== "export") ||
+    input.shareId !== undefined
+  )
+    throw new Error("Unexpected fields for the delegated workspace action.");
+  const resume = action === "run" && body?.resume === true;
+  if (
+    body !== undefined &&
+    (!body ||
+      typeof body !== "object" ||
+      Array.isArray(body) ||
+      Object.keys(body).some((key) => key !== "resume" || !resume))
+  )
+    throw new Error(
+      "A delegated run accepts only an optional resume flag set to true.",
+    );
+  // Reconstruct the body so only approved fields ever reach the API.
+  return {
+    ...input,
+    body: action === "run" || action === "pause"
+      ? (resume ? { resume: true } : {})
+      : undefined,
+  };
+}
+
 /** This client never enters the public retrieval, auth-header, cache or fallback pipeline. */
 export class WorkspaceClient {
   private created = new Map<string, string>();
+  private grants?: ReadonlyMap<string, Grant>;
   private knownSecrets = new Set<string>();
   private pendingCredentials = 0;
   constructor(
     private readonly config: () => string | undefined = () =>
       process.env.INTERCEPT_WORKSPACES,
+    // Capture the mode at startup. Even an empty or malformed value disables
+    // legacy access for this entire session, including projects created locally.
+    private readonly grantConfig = process.env.INTERCEPT_AGENT_GRANTS,
   ) {}
 
+  get delegated(): boolean {
+    return this.grantConfig !== undefined;
+  }
+
   async request(input: WorkspaceRequest): Promise<WorkspaceResponse> {
+    if (this.grantConfig !== undefined) {
+      if (!this.grants) {
+        this.grants = workspaceGrants(this.grantConfig);
+        for (const entry of this.grants.values()) this.knownSecrets.add(entry.token);
+      }
+      const grant = this.grants.get(identifier(input.projectId, "projectId"));
+      if (!grant) throw new Error("No agent grant configured for this project.");
+      return this.performRequest(
+        delegatedRequest(input, grant),
+        grant.token,
+        grant.profile,
+      );
+    }
     const configured = workspaceCredentials(this.config());
     const newSecrets = new Set(
       [...configured.values()].filter(
@@ -106,7 +194,9 @@ export class WorkspaceClient {
     for (const secret of newSecrets) this.knownSecrets.add(secret);
     if (issuesCredential) this.pendingCredentials++;
     try {
-      return await this.performRequest(input, configured);
+      const id = input.action === "create" ? undefined : input.projectId;
+      const token = id ? this.created.get(id) ?? configured.get(id) : undefined;
+      return await this.performRequest(input, token);
     } finally {
       if (issuesCredential) this.pendingCredentials--;
     }
@@ -114,15 +204,14 @@ export class WorkspaceClient {
 
   private async performRequest(
     input: WorkspaceRequest,
-    configured: Map<string, string>,
+    token?: string,
+    profile?: Grant["profile"],
   ): Promise<WorkspaceResponse> {
-    const credentials = new Map([...configured, ...this.created]);
     const action = input.action;
     const id =
       action === "create"
         ? undefined
         : identifier(input.projectId, "projectId");
-    const token = id ? credentials.get(id) : undefined;
     if (id && !token)
       throw new Error(
         "No access key is configured for this project. Set INTERCEPT_WORKSPACES locally, or create a project in this server session. Never put a key in tool arguments or URLs.",
@@ -164,6 +253,7 @@ export class WorkspaceClient {
               ? "application/json, text/markdown, text/csv"
               : "application/json",
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(profile ? { "X-Agentsweb-Grant": profile } : {}),
           ...(input.body ? { "Content-Type": "application/json" } : {}),
         },
         ...(input.body && !["GET", "DELETE"].includes(method)
@@ -181,13 +271,19 @@ export class WorkspaceClient {
       await response.body?.cancel().catch(() => {});
       const reason =
         response.status === 401 || response.status === 403
-          ? "Access denied; check the configured key and its editor/viewer role."
+          ? profile
+            ? "Access denied. Check the project grant, permissions and expiry."
+            : "Access denied; check the configured key and its editor/viewer role."
           : response.status === 409
             ? "Revision or run conflict; read the current project before retrying."
             : response.status === 429
               ? "Workspace rate or resource budget limit reached; retry later."
               : `Workspace API returned HTTP ${response.status}.`;
       throw new Error(reason);
+    }
+    if (profile && response.headers.get("X-Agentsweb-Grant") !== profile) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error("The workspace API did not confirm the delegated profile.");
     }
     let text = "";
     const reader = response.body?.getReader();
@@ -196,7 +292,8 @@ export class WorkspaceClient {
       let bytes = 0;
       try {
         while (true) {
-          signal.throwIfAborted();
+          if (signal.aborted)
+            throw new Error("Workspace response timed out or was cancelled.");
           const read = reader.read();
           const { done, value } = await new Promise<
             ReadableStreamReadResult<Uint8Array>
@@ -209,7 +306,7 @@ export class WorkspaceClient {
             };
             signal.addEventListener("abort", abort, { once: true });
             read
-              .then(resolve, reject)
+              .then(resolve, () => reject(new Error("Workspace response interrupted.")))
               .finally(() => signal.removeEventListener("abort", abort));
             if (signal.aborted) abort();
           });
@@ -236,6 +333,18 @@ export class WorkspaceClient {
             : {};
     } catch {
       throw new Error("Workspace API returned an invalid JSON response.");
+    }
+    if (profile) {
+      if (
+        !data ||
+        typeof data !== "object" ||
+        ["token", "privateCredential", "notes", "shares", "grants"].some(
+          (field) => Object.hasOwn(data, field),
+        ) ||
+        (action === "get" &&
+          (data.access !== "agent" || data.profile !== profile || data.id !== id))
+      )
+        throw new Error("Unexpected delegated workspace response.");
     }
     let privateCredential:
       { token: string; kind: "editor" | "viewer"; warning: string } | undefined;
