@@ -77,6 +77,10 @@ The doctor checks Node.js, configuration, an actual local MCP handshake and the 
 
 Use [guided setup](https://agentsweb.org/integrations) for client-specific instructions. The website's connection check verifies the public API; `doctor` verifies the local package. Confirm the registered tools inside your MCP client to check its own configuration.
 
+### New in 6.4
+
+[Delegated access](#delegated-access) lets an editor limit a research agent to one project. Use a reader, runner or exporter key from Agentsweb 2.4.0 or later. Verify the installed version and run `intercept-mcp doctor --offline` before connecting a delegated client. Older releases ignore the grant setting.
+
 ### New in 6.3
 
 - Direct retrieval preserves native JSON, CSV and plain text. The first text block of a native `fetch` response contains the data. Pagination notes and diagnostics are returned separately.
